@@ -112,6 +112,12 @@ export component MainWindow inherits Window {
     callback settings-changed;
     callback open-data-folder;
 
+    in property <bool> notion-connected;
+    in property <string> notion-status;
+    callback notion-connect(string);
+    callback notion-disconnect;
+    callback notion-sync;
+
     in-out property <string> notice;
     changed editing => { if (!editing) { keys.focus(); } }
     changed snack => { if (snack != "") { snack-timer.restart(); } }
@@ -273,6 +279,31 @@ export component MainWindow inherits Window {
                     title: "Raccourci de saisie éclair";
                     detail: "Ajoute une tâche depuis n'importe quelle application.";
                     Text { text: root.quick-shortcut-text; color: Theme.muted; }
+                }
+                Rectangle { height: 8px; }
+                Text { text: "Notion"; color: Theme.text; font-size: 16px; font-weight: 600; }
+                if !root.notion-connected: SettingRow {
+                    title: "Synchroniser avec Notion";
+                    detail: root.notion-status;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        token := LineEdit {
+                            width: 210px;
+                            input-type: password;
+                            placeholder-text: "Jeton";
+                            accepted(t) => { root.notion-connect(t); self.text = ""; }
+                        }
+                        Button { text: "Connecter"; enabled: token.text != ""; clicked => { root.notion-connect(token.text); token.text = ""; } }
+                    }
+                }
+                if root.notion-connected: SettingRow {
+                    title: "Synchronisé avec Notion";
+                    detail: root.notion-status;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Button { text: "Synchroniser"; clicked => { root.notion-sync(); } }
+                        Button { text: "Déconnecter"; clicked => { root.notion-disconnect(); } }
+                    }
                 }
                 Rectangle { height: 8px; }
                 Text { text: "Apparence du widget"; color: Theme.text; font-size: 16px; font-weight: 600; }

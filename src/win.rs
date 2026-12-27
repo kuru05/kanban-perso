@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Dwm::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Security::Credentials::*;
 use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::Accessibility::*;
@@ -18,6 +19,44 @@ const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain([0]).collect()
+}
+
+/// Lit un secret dans le gestionnaire d'identifiants de Windows.
+pub fn read_secret(name: &str) -> Option<String> {
+    unsafe {
+        let mut found: *mut CREDENTIALW = null_mut();
+        if CredReadW(wide(name).as_ptr(), CRED_TYPE_GENERIC, 0, &mut found) == 0 {
+            return None;
+        }
+        let c = &*found;
+        let bytes = if c.CredentialBlobSize == 0 {
+            vec![]
+        } else {
+            std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize).to_vec()
+        };
+        CredFree(found as _);
+        String::from_utf8(bytes).ok().filter(|s| !s.is_empty())
+    }
+}
+
+pub fn write_secret(name: &str, value: &str) -> bool {
+    let (mut target, mut user, mut blob) = (wide(name), wide("Tableau"), value.as_bytes().to_vec());
+    unsafe {
+        let mut c: CREDENTIALW = std::mem::zeroed();
+        c.Type = CRED_TYPE_GENERIC;
+        c.TargetName = target.as_mut_ptr();
+        c.UserName = user.as_mut_ptr();
+        c.CredentialBlobSize = blob.len() as u32;
+        c.CredentialBlob = blob.as_mut_ptr();
+        c.Persist = CRED_PERSIST_LOCAL_MACHINE;
+        CredWriteW(&c, 0) != 0
+    }
+}
+
+pub fn delete_secret(name: &str) {
+    unsafe {
+        CredDeleteW(wide(name).as_ptr(), CRED_TYPE_GENERIC, 0);
+    }
 }
 
 pub fn hwnd(window: &slint::Window) -> Option<HWND> {

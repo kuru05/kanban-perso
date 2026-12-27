@@ -17,7 +17,7 @@ export struct CardVm {
     done-text: string,
 }
 
-export struct StepVm { text: string, kind: int, due: string, done: bool, contacted: string }
+export struct StepVm { id: int, text: string, kind: int, due: string, done: bool, contacted: string }
 
 export struct AgendaVm { id: int, step: int, title: string, detail: string, tag: string, level: int, priority: int }
 

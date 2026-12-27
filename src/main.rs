@@ -4,9 +4,11 @@ mod dates;
 mod glass;
 mod history;
 mod model;
+mod notion;
 mod quick;
 mod rules;
 mod store;
+mod sync;
 mod win;
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime};
@@ -51,6 +53,7 @@ struct App {
     week: Cell<i64>,
     today: Cell<NaiveDate>,
     timers: RefCell<Vec<Timer>>,
+    notion: std::sync::mpsc::Sender<notion::Cmd>,
 }
 
 thread_local! {
@@ -189,6 +192,7 @@ impl App {
             (label(&board), board.tasks.clone())
         };
         f(&mut self.board.borrow_mut());
+        self.board.borrow_mut().assign_step_ids();
         if self.board.borrow().tasks == before {
             return;
         }
@@ -335,6 +339,40 @@ impl App {
     fn commit(&self) {
         self.persist();
         self.refresh();
+        self.send_notion(notion::Cmd::Changed);
+    }
+
+    // --- Notion ---
+
+    fn send_notion(&self, cmd: notion::Cmd) {
+        let _ = self.notion.send(cmd);
+    }
+
+    fn show_notion(&self, connected: bool, status: &str) {
+        self.main.set_notion_connected(connected);
+        self.main.set_notion_status(status.into());
+    }
+
+    /// Fusionne ce que Notion a renvoyé. `None` si l'éditeur contient une saisie non enregistrée :
+    /// l'enregistrer après coup écraserait les changements venus de Notion.
+    fn merge_notion(&self, state: &mut sync::State, remote: &sync::Remote, log: &mut Vec<String>) -> Option<Vec<sync::Op>> {
+        if self.main.get_editing() && self.editor_dirty() {
+            return None;
+        }
+        let before = self.board.borrow().tasks.clone();
+        let ops = sync::merge(&mut self.board.borrow_mut(), state, remote, now(), log);
+        if self.board.borrow().tasks != before {
+            self.history.borrow_mut().clear();
+            self.main.set_snack("".into());
+            self.persist();
+            self.refresh();
+            let id = self.main.get_editor().id;
+            if self.main.get_editing() && id != 0 && self.board.borrow().task(id as u64).is_none() {
+                self.main.set_editing(false);
+            }
+            self.reload_editor();
+        }
+        Some(ops)
     }
 
     fn refresh(&self) {
@@ -635,6 +673,7 @@ impl App {
                 t.steps
                     .iter()
                     .map(|s| StepVm {
+                        id: s.id as i32,
                         text: s.text.as_str().into(),
                         kind: s.kind as i32,
                         due: s.due.map(dates::input).unwrap_or_default().into(),
@@ -714,6 +753,7 @@ impl App {
                 None => return Err("Une date de contact n'est pas reconnue. Exemples : hier, lundi, 24/12."),
             };
             let step = Step {
+                id: s.id as u64,
                 text: s.text.trim().into(),
                 kind,
                 contacted,
@@ -750,6 +790,9 @@ impl App {
         let alerts = rules::take_due_reminders(&mut self.board.borrow_mut(), now());
         if moved || archived || !alerts.is_empty() {
             self.persist();
+        }
+        if archived {
+            self.send_notion(notion::Cmd::Changed);
         }
         if new_day || archived {
             self.refresh();
@@ -1053,6 +1096,9 @@ fn wire(app: &Rc<App>) {
         on_ui(|a| a.commit());
     });
     on!(m, on_settings_changed, |a| a.settings_changed());
+    on!(m, on_notion_connect, |a, token| a.send_notion(notion::Cmd::Connect(token.into())));
+    on!(m, on_notion_disconnect, |a| a.send_notion(notion::Cmd::Disconnect));
+    on!(m, on_notion_sync, |a| a.send_notion(notion::Cmd::Now));
     on!(m, on_open_data_folder, |a| win::open(&a.store.dir.display().to_string()));
     let a = app.clone();
     m.window().on_close_requested(move || {
@@ -1096,9 +1142,12 @@ fn run() -> Result<(), String> {
     let (mut board, notice) =
         store.load().map_err(|e| format!("Impossible de lire {} : {e}", store.dir.display()))?;
     board.archive_old(today());
+    board.assign_step_ids();
 
     let err = |e: slint::PlatformError| e.to_string();
+    let (notion, commands) = std::sync::mpsc::channel();
     let app = Rc::new(App {
+        notion,
         board: RefCell::new(board),
         store,
         real,
@@ -1156,6 +1205,7 @@ fn run() -> Result<(), String> {
     app.apply_widget();
     app.show_main();
     win::watch_desktop();
+    notion::start(app.store.dir.clone(), real, commands);
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, std::time::Duration::from_secs(20), || on_ui(|a| a.tick()));

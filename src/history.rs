@@ -21,6 +21,11 @@ impl History {
         }
     }
 
+    /// Des changements venus d'ailleurs rendent les anciennes copies trompeuses.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
     pub fn next_undo(&self) -> Option<&str> {
         self.past.last().map(|(l, _)| l.as_str())
     }

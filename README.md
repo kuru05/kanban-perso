@@ -57,4 +57,4 @@ Dans le dossier `kanban-perso`, lance `git pull`, puis `cargo build --release`, 
 
 ## Tes tâches
 
-Elles restent sur ton PC, dans `%APPDATA%\Tableau`. Pour les transférer sur un autre PC, quitte Tableau sur les deux, puis copie ce dossier.
+Elles sont sur ton PC, dans `%APPDATA%\Tableau`, et dans Notion si tu actives la synchro (Réglages > Notion). Pour les transférer sur un autre PC, quitte Tableau sur les deux, puis copie ce dossier.

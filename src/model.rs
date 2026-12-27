@@ -57,6 +57,8 @@ impl StepKind {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Step {
+    /// Identifiant unique dans le tableau, attribué par `Board::assign_step_ids`.
+    pub id: u64,
     pub text: String,
     pub kind: StepKind,
     pub due: Option<NaiveDate>,
@@ -198,6 +200,7 @@ impl Default for Settings {
 #[serde(default)]
 pub struct Board {
     pub next_id: u64,
+    pub next_step: u64,
     pub settings: Settings,
     pub tasks: Vec<Task>,
 }
@@ -273,6 +276,28 @@ impl Board {
                 self.tasks.retain(|t| {
                     !(t.id == next && t.status == Status::Todo && t.steps.iter().all(|s| !s.done))
                 });
+            }
+        }
+    }
+
+    pub fn new_step_id(&mut self) -> u64 {
+        let max = self.tasks.iter().flat_map(|t| &t.steps).map(|s| s.id).max().unwrap_or(0);
+        self.next_step = self.next_step.max(max + 1);
+        self.next_step += 1;
+        self.next_step - 1
+    }
+
+    /// Donne un identifiant aux étapes nouvelles ou recopiées dans une occurrence suivante.
+    pub fn assign_step_ids(&mut self) {
+        let mut seen = std::collections::HashSet::new();
+        for t in 0..self.tasks.len() {
+            for s in 0..self.tasks[t].steps.len() {
+                let id = self.tasks[t].steps[s].id;
+                if id == 0 || !seen.insert(id) {
+                    let id = self.new_step_id();
+                    self.tasks[t].steps[s].id = id;
+                    seen.insert(id);
+                }
             }
         }
     }
