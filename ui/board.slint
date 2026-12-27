@@ -57,8 +57,8 @@ component Chip inherits Rectangle {
             text: d.text;
             color: d.done ? Theme.muted : Theme.level-fg(d.level);
             font-size: compact ? 11px * Look.text-scale : 12px;
-            // Une étape doit rester lisible pour être cochée, même dans le widget.
-            wrap: compact && !is-step ? no-wrap : word-wrap;
+            // Sur plusieurs lignes au besoin : une heure ou une étape coupée ne sert à rien.
+            wrap: word-wrap;
             overflow: elide;
         }
     }
@@ -238,7 +238,7 @@ component Column inherits Rectangle {
                     padding: compact ? 3px : 0px;
                     Text {
                         text: name;
-                        color: Theme.text;
+                        color: compact ? Look.ink : Theme.text;
                         font-size: compact ? 12px * Look.text-scale : 14px;
                         font-weight: 600;
                         vertical-alignment: center;
@@ -246,7 +246,7 @@ component Column inherits Rectangle {
                     }
                     Text {
                         text: cards.length;
-                        color: Theme.muted;
+                        color: compact ? Look.ink-soft : Theme.muted;
                         font-size: compact ? 12px * Look.text-scale : 13px;
                         vertical-alignment: center;
                     }

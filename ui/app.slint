@@ -478,15 +478,15 @@ export component WidgetWindow inherits Window {
                 padding-left: 10px;
                 padding-right: 2px;
                 spacing: 8px;
-                Text { text: "Mes tâches"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-                Text { text: Logic.summary; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                Text { text: "Mes tâches"; color: Look.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                Text { text: Logic.summary; color: Look.ink-soft; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 for b[i] in ["+", "↗"]: Rectangle {
                     width: 24px;
                     border-radius: 5px;
                     background: ta.has-hover ? Theme.column : transparent;
                     accessible-role: button;
                     accessible-label: i == 0 ? "Ajouter une tâche" : "Ouvrir le tableau";
-                    Text { text: b; color: Theme.muted; font-size: 15px; }
+                    Text { text: b; color: Look.ink-soft; font-size: 15px; }
                     ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { if (i == 0) { Logic.create(0); } else { root.open-main(); } }

@@ -1,3 +1,5 @@
+import { Theme } from "theme.slint";
+
 export struct LookVm {
     // 0 verre, 1 transparent, 2 uni
     style: int,
@@ -24,6 +26,9 @@ export global Look {
     in property <[color]> tints;
     callback changed-by-user;
     callback reset;
+    // Texte posé directement sur le fond du widget. Les teintes choisies sont sombres dans les deux thèmes.
+    out property <color> ink: v.style == 0 && v.tint > 0 ? #f4f4f8 : Theme.text;
+    out property <color> ink-soft: v.style == 2 ? Theme.muted : ink.with-alpha(0.85);
     out property <float> text-scale: v.text-size == 0 ? 0.9 : v.text-size == 1 ? 1 : 1.2;
     out property <length> radius: v.radius * 1px;
     out property <int> columns: (v.todo ? 1 : 0) + (v.doing ? 1 : 0) + (v.blocked ? 1 : 0) + (v.done ? 1 : 0);
