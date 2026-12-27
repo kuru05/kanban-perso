@@ -28,7 +28,7 @@ rustup default stable
 cargo build --release
 ```
 
-Le dépôt est privé : Git peut te demander de te connecter à GitHub. La compilation prend quelques minutes.
+La compilation prend quelques minutes.
 
 ### 3. Installer
 
