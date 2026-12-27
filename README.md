@@ -1,4 +1,4 @@
-<img src="assets/tableau.png" alt="" width="96">
+<img src="assets/apercu-github.png" alt="Tableau : un Kanban avec les colonnes À faire, En cours et Terminé">
 
 # Tableau
 
