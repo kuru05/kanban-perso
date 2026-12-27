@@ -1,0 +1,55 @@
+[package]
+name = "tableau"
+version = "0.1.0"
+edition = "2024"
+description = "Dashboard Kanban personnel : fenêtre, zone de notification et widget de bureau"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+global-hotkey = "0.11"
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri-winrt-notification = "0.9"
+windows-numerics = "0.101"
+
+[dependencies.slint]
+version = "1.19"
+default-features = false
+features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "system-tray"]
+
+[dependencies.windows]
+version = "0.101"
+features = [
+  "Foundation_Collections",
+  "System",
+  "UI_Composition_Desktop",
+  "Win32_Foundation",
+  "Win32_System_WinRT_Composition",
+]
+
+[dependencies.windows-sys]
+version = "0.61"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+slint-build = "1.19"
+winresource = "0.1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

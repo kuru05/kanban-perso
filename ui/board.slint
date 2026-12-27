@@ -1,0 +1,291 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Look } from "look.slint";
+import { Logic, CardVm, DeadlineVm } from "logic.slint";
+
+// Échéance ou étape. Un clic sur une étape la coche.
+component Chip inherits Rectangle {
+    in property <int> task;
+    in property <DeadlineVm> d;
+    in property <bool> compact;
+    property <bool> is-step: d.step >= 0;
+    property <bool> hovered;
+    background: d.done ? transparent : Theme.level-bg(d.level);
+    border-radius: 4px;
+    border-width: hovered ? 1px : 0px;
+    border-color: Theme.level-fg(d.level);
+    accessible-role: checkbox;
+    accessible-label: d.text;
+    accessible-checkable: is-step;
+    accessible-checked: d.done;
+
+    if is-step: ContextMenuArea {
+        Menu {
+            MenuItem { title: d.done ? "Remettre à faire" : d.contact > 1 ? "Réponse reçue" : "Étape faite"; activated => { Logic.toggle-step(task, d.step); } }
+            if d.contact > 0: MenuItem { title: d.contact == 1 ? "Contacté aujourd'hui" : "Relancé aujourd'hui"; activated => { Logic.contact-step(task, d.step); } }
+            MenuSeparator {}
+            MenuItem { title: "Ouvrir la tâche"; activated => { Logic.open(task); } }
+        }
+        // La carte reste déplaçable en la prenant par une étape.
+        DragArea {
+            data: Logic.drag-data(task);
+            allow-move: true;
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                changed has-hover => { hovered = self.has-hover; }
+                clicked => { Logic.toggle-step(task, d.step); }
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 5px;
+        if is-step: VerticalLayout {
+            alignment: start;
+            padding-top: compact ? 2px : 3px;
+            Rectangle {
+                width: 11px; height: 11px; border-radius: 3px;
+                border-width: 1px;
+                border-color: Theme.level-fg(d.level);
+                if d.done || hovered: Text { text: "✓"; font-size: 9px; font-weight: 700; color: Theme.level-fg(d.level); }
+            }
+        }
+        Text {
+            text: d.text;
+            color: d.done ? Theme.muted : Theme.level-fg(d.level);
+            font-size: compact ? 11px * Look.text-scale : 12px;
+            // Une étape doit rester lisible pour être cochée, même dans le widget.
+            wrap: compact && !is-step ? no-wrap : word-wrap;
+            overflow: elide;
+        }
+    }
+}
+
+export component Check inherits Rectangle {
+    in property <bool> checked;
+    callback toggled;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    border-width: 1.5px;
+    border-color: checked ? Theme.accent : ta.has-hover ? Theme.accent : Theme.muted;
+    background: checked ? Theme.accent : transparent;
+    accessible-role: checkbox;
+    accessible-checked: checked;
+    accessible-label: "Terminée";
+    if checked || ta.has-hover: Text {
+        text: "✓";
+        font-size: 11px;
+        font-weight: 700;
+        color: checked ? Theme.card : Theme.accent;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <CardVm> c;
+    in property <bool> compact;
+    background: (ta.has-hover ? Theme.card-hover : Theme.card).with-alpha(compact ? Look.v.card-opacity / 100 : 1);
+    border-radius: compact ? Look.radius * 0.7 : 7px;
+    border-width: 1px;
+    border-color: compact ? Theme.line.with-alpha(0.5) : Theme.line;
+    opacity: drag.dragging ? 0.4 : 1;
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Ouvrir"; activated => { Logic.open(c.id); } }
+            MenuSeparator {}
+            MenuItem { title: "À faire"; enabled: c.status != 0; activated => { Logic.move(c.id, 0); } }
+            MenuItem { title: "En cours"; enabled: c.status != 1; activated => { Logic.move(c.id, 1); } }
+            MenuItem { title: "Bloqué"; enabled: c.status != 2; activated => { Logic.move(c.id, 2); } }
+            MenuItem { title: "Terminé"; enabled: c.status != 3; activated => { Logic.move(c.id, 3); } }
+        }
+        drag := DragArea {
+            data: Logic.drag-data(c.id);
+            allow-move: true;
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Logic.open(c.id); }
+            }
+        }
+    }
+
+    // Liseré de priorité
+    Rectangle {
+        x: 5px;
+        y: 7px;
+        width: 4px;
+        height: parent.height - 14px;
+        border-radius: 2px;
+        background: Theme.priority(c.priority);
+        opacity: c.status == 3 ? 0.4 : 1;
+    }
+
+    VerticalLayout {
+        padding: compact ? 7px : 10px;
+        padding-left: compact ? 15px : 18px;
+        spacing: compact ? 4px : 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: c.title;
+                color: c.status == 3 ? Theme.muted : Theme.text;
+                font-size: compact ? 12px * Look.text-scale : 14px;
+                font-weight: 600;
+                wrap: word-wrap;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: start;
+                Check {
+                    checked: c.status == 3;
+                    toggled => { Logic.move(c.id, c.status == 3 ? 0 : 3); }
+                }
+            }
+        }
+        if !compact && (c.project != "" || c.steps != "" || c.recurring || c.notes): HorizontalLayout {
+            spacing: 10px;
+            if c.project != "": Text { text: c.project; color: Theme.muted; font-size: 12px; overflow: elide; }
+            if c.steps != "": Text {
+                text: c.steps + " étapes";
+                color: st.has-hover ? Theme.accent : Theme.muted;
+                font-size: 12px;
+                accessible-role: button;
+                accessible-label: "Afficher ou replier les étapes";
+                st := TouchArea { mouse-cursor: pointer; clicked => { Logic.expand(c.id); } }
+            }
+            if c.recurring: Text { text: "récurrente"; color: Theme.muted; font-size: 12px; }
+            if c.notes: Text { text: "notes"; color: Theme.muted; font-size: 12px; }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        for d in c.deadlines: HorizontalLayout {
+            alignment: start;
+            spacing: 6px;
+            Chip { task: c.id; d: d; compact: root.compact; max-width: root.width - (d.contact > 0 && !root.compact ? 104px : 36px); }
+            if d.contact > 0 && !root.compact: VerticalLayout {
+                alignment: start;
+                Rectangle {
+                    width: 62px; height: 20px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: Theme.line;
+                    background: ct.has-hover ? Theme.accent.with-alpha(0.25) : transparent;
+                    accessible-role: button;
+                    accessible-label: d.contact == 1 ? "Noter que la personne est contactée" : "Noter une relance";
+                    Text { text: d.contact == 1 ? "Contacté" : "Relancé"; color: Theme.muted; font-size: 11px; }
+                    ct := TouchArea { mouse-cursor: pointer; clicked => { Logic.contact-step(c.id, d.step); } }
+                }
+            }
+        }
+        if c.more > 0 || c.expanded: Text {
+            text: c.expanded ? "Replier" : "+ " + c.more + (c.more > 1 ? " étapes" : " étape");
+            color: mt.has-hover ? Theme.accent : Theme.muted;
+            font-size: 11px;
+            accessible-role: button;
+            accessible-label: self.text;
+            mt := TouchArea { mouse-cursor: pointer; clicked => { Logic.expand(c.id); } }
+        }
+        if c.done-text != "" && !compact: Text {
+            text: c.done-text;
+            color: Theme.muted;
+            font-size: 12px;
+        }
+    }
+}
+
+component Column inherits Rectangle {
+    in property <string> name;
+    in property <int> status;
+    in property <[CardVm]> cards;
+    in property <bool> compact;
+    // Dans le widget, le fond est un panneau de verre dessiné par src/glass.rs.
+    background: drop.has-drag ? (compact ? Theme.accent.with-alpha(0.25) : Theme.column-hover) : compact && Look.v.style != 2 ? transparent : Theme.column;
+    border-radius: compact ? Look.radius : 9px;
+    border-width: drop.has-drag ? 1.5px : 0px;
+    border-color: Theme.accent;
+    horizontal-stretch: 1;
+    min-width: compact ? 90px : 190px;
+    preferred-width: compact ? 90px : 190px;
+
+    drop := DropArea {
+        can-drop(e) => { DragAction.move }
+        dropped(e) => {
+            Logic.drop(e.data, root.status);
+            DragAction.move
+        }
+
+        // Une carte traite elle-même ses clics : seul le fond de la colonne arrive ici.
+        ContextMenuArea {
+            Menu {
+                MenuItem { title: "Nouvelle tâche"; activated => { Logic.create(root.status); } }
+                if Logic.undo-label != "": MenuItem { title: "Annuler : " + Logic.undo-label; activated => { Logic.undo(); } }
+            }
+            TouchArea { double-clicked => { Logic.create(root.status); } }
+            VerticalLayout {
+                padding: compact ? 6px : 10px;
+                spacing: compact ? 6px : 8px;
+                Rectangle {
+                HorizontalLayout {
+                    spacing: 6px;
+                    padding: compact ? 3px : 0px;
+                    Text {
+                        text: name;
+                        color: Theme.text;
+                        font-size: compact ? 12px * Look.text-scale : 14px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: cards.length;
+                        color: Theme.muted;
+                        font-size: compact ? 12px * Look.text-scale : 13px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if !compact: Rectangle {
+                        width: 26px;
+                        height: 24px;
+                        border-radius: 5px;
+                        background: add.has-hover ? Theme.card : transparent;
+                        accessible-role: button;
+                        accessible-label: "Ajouter dans " + name;
+                        Text { text: "+"; font-size: 18px; color: Theme.muted; }
+                        add := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Logic.create(root.status); }
+                        }
+                    }
+                }
+                }
+                sv := ScrollView {
+                    vertical-stretch: 1;
+                    mouse-drag-pan-enabled: false;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: compact ? 5px : 8px;
+                        for c in cards: Card { c: c; compact: root.compact; width: sv.visible-width; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component Kanban inherits HorizontalLayout {
+    in property <bool> compact;
+    spacing: compact ? 6px : 12px;
+    if !compact || Look.v.todo: Column { name: "À faire"; status: 0; cards: Logic.todo; compact: compact; }
+    if !compact || Look.v.doing: Column { name: "En cours"; status: 1; cards: Logic.doing; compact: compact; }
+    if !compact || Look.v.blocked: Column { name: "Bloqué"; status: 2; cards: Logic.blocked; compact: compact; }
+    if !compact || Look.v.done: Column { name: "Terminé"; status: 3; cards: Logic.done; compact: compact; }
+}

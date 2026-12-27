@@ -1,0 +1,487 @@
+import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, Slider, SpinBox, Switch } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Logic, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm } from "logic.slint";
+import { Look, LookVm } from "look.slint";
+import { Kanban } from "board.slint";
+import { Editor } from "editor.slint";
+import { Week } from "week.slint";
+import { QuickWindow } from "quick.slint";
+
+export { Logic, Look, LookVm, Theme, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm, QuickWindow }
+
+component Tab inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 32px;
+    border-radius: 6px;
+    background: selected ? Theme.card : ta.has-hover ? Theme.column : transparent;
+    accessible-role: tab;
+    accessible-label: text;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        Text {
+            text: root.text;
+            color: selected ? Theme.text : Theme.muted;
+            font-size: 14px;
+            font-weight: selected ? 600 : 400;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component SettingRow inherits Rectangle {
+    in property <string> title;
+    in property <string> detail;
+    background: Theme.column;
+    border-radius: 8px;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 16px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: title; color: Theme.text; font-size: 14px; }
+            if detail != "": Text { text: detail; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        }
+        VerticalLayout { alignment: center; @children }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Tableau";
+    icon: @image-url("../assets/tableau.png");
+    background: Theme.window;
+    default-font-family: "Segoe UI";
+    preferred-width: 1180px;
+    preferred-height: 720px;
+    min-width: 860px;
+    min-height: 480px;
+
+    // 0 tableau, 1 archives, 2 réglages, 3 semaine
+    in-out property <int> page;
+    in property <string> week-range;
+    in property <[DayColVm]> week-days;
+    callback week-shift(int);
+    callback redo;
+    // Dernière action, proposée à l'annulation pendant quelques secondes.
+    in-out property <string> snack;
+    property <string> typed;
+    in property <[string]> filter-projects;
+    in-out property <int> filter-project;
+    in-out property <int> filter-priority;
+    in-out property <string> search;
+    callback filters-changed;
+    callback quick-add(string);
+
+    in-out property <bool> editing;
+    in-out property <EditorVm> editor;
+    in-out property <[StepVm]> editor-steps;
+    in property <[string]> projects;
+    in property <[string]> links;
+    in property <string> editor-error;
+    in property <bool> confirm-discard;
+    in-out property <bool> confirm-delete;
+    callback editor-save;
+    callback editor-cancel;
+    callback editor-discard;
+    callback editor-keep;
+    callback editor-delete;
+    callback add-step;
+    callback remove-step(int);
+    callback open-link(string);
+    callback notes-edited(string);
+
+    in property <[ArchiveVm]> archives;
+    in-out property <string> archive-search;
+    in-out property <int> archive-confirm: -1;
+    callback archive-search-changed;
+    callback restore(int);
+    callback delete-archived(int);
+
+    in-out property <bool> autostart;
+    in-out property <bool> widget-visible;
+    in-out property <bool> widget-locked;
+    in-out property <int> archive-days;
+    in-out property <int> reply-days;
+    in property <string> shortcut-text;
+    in property <string> quick-shortcut-text;
+    callback settings-changed;
+    callback open-data-folder;
+
+    in-out property <string> notice;
+    changed editing => { if (!editing) { keys.focus(); } }
+    changed snack => { if (snack != "") { snack-timer.restart(); } }
+    snack-timer := Timer { interval: 7s; running: snack != ""; triggered => { snack = ""; } }
+
+    keys := FocusScope {
+        init => { self.focus(); }
+        capture-key-pressed(ev) => {
+            // Dans l'éditeur ou un champ rempli, Ctrl+Z annule la frappe, pas une action.
+            if (editing || !ev.modifiers.control || typed != "" || (page == 0 && search != "") || (page == 1 && archive-search != "")) { return reject; }
+            if (ev.text == "z" && !ev.modifiers.shift) { Logic.undo(); return accept; }
+            if (ev.text == "y" || ev.text == "z" || ev.text == "Z") { root.redo(); return accept; }
+            reject
+        }
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 4px;
+            Tab { text: "Tableau"; selected: page == 0; clicked => { page = 0; } }
+            Tab { text: "Semaine"; selected: page == 3; clicked => { page = 3; } }
+            Tab { text: "Archives"; selected: page == 1; clicked => { page = 1; } }
+            Tab { text: "Réglages"; selected: page == 2; clicked => { page = 2; } }
+            Text {
+                horizontal-stretch: 1;
+                text: Logic.summary;
+                color: Theme.muted;
+                font-size: 13px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+        if notice != "": Rectangle {
+            background: Theme.level-bg(3);
+            border-radius: 7px;
+            HorizontalLayout {
+                padding: 8px; padding-left: 12px;
+                Text { text: notice; color: Theme.level-fg(3); vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
+                Button { text: "OK"; clicked => { notice = ""; } }
+            }
+        }
+
+        if page == 0: VerticalLayout {
+            spacing: 12px;
+            HorizontalLayout {
+                spacing: 8px;
+                quick := LineEdit {
+                    horizontal-stretch: 2;
+                    placeholder-text: "Ajouter : Appeler Hugo demain 14h !haute #EFREI";
+                    text <=> root.typed;
+                    accepted(t) => { root.quick-add(t); self.text = ""; }
+                }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "Rechercher";
+                    text <=> root.search;
+                    edited => { root.filters-changed(); }
+                }
+                ComboBox {
+                    width: 170px;
+                    model: root.filter-projects;
+                    current-index <=> root.filter-project;
+                    selected => { root.filters-changed(); }
+                }
+                ComboBox {
+                    width: 170px;
+                    model: ["Toutes priorités", "Critique", "Haute", "Normale", "Basse"];
+                    current-index <=> root.filter-priority;
+                    selected => { root.filters-changed(); }
+                }
+            }
+            if Logic.quick-hint(typed) != "": Text { text: Logic.quick-hint(typed); color: Theme.accent; font-size: 12px; overflow: elide; }
+            Kanban { vertical-stretch: 1; }
+        }
+
+        if page == 3: Week {
+            range: root.week-range;
+            days: root.week-days;
+            shift(n) => { root.week-shift(n); }
+        }
+
+        if page == 1: VerticalLayout {
+            spacing: 12px;
+            LineEdit {
+                placeholder-text: "Rechercher dans les archives";
+                text <=> root.archive-search;
+                edited => { root.archive-search-changed(); }
+            }
+            if archives.length == 0: Text {
+                text: archive-search == "" ? "Aucune tâche archivée pour l'instant." : "Aucun résultat.";
+                color: Theme.muted;
+                vertical-stretch: 1;
+            }
+            if archives.length > 0: ListView {
+                vertical-stretch: 1;
+                for a in archives: Rectangle {
+                    height: 52px;
+                    Rectangle {
+                        y: 2px; height: 46px;
+                        background: Theme.column;
+                        border-radius: 7px;
+                        HorizontalLayout {
+                            padding: 7px; padding-left: 12px;
+                            spacing: 12px;
+                            Text { text: a.title; color: Theme.text; font-size: 14px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                            Text { text: a.project; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Text { text: a.date; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                            Button { text: "Restaurer"; clicked => { root.restore(a.id); } }
+                            Button {
+                                text: archive-confirm == a.id ? "Confirmer la suppression" : "Supprimer";
+                                clicked => {
+                                    if (archive-confirm == a.id) { root.delete-archived(a.id); archive-confirm = -1; }
+                                    else { archive-confirm = a.id; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if page == 2: settings := ScrollView {
+            vertical-stretch: 1;
+            mouse-drag-pan-enabled: false;
+            content-width: self.visible-width;
+            VerticalLayout {
+                x: (settings.visible-width - self.width) / 2;
+                width: 660px;
+                alignment: start;
+                spacing: 8px;
+                Text { text: "Général"; color: Theme.text; font-size: 16px; font-weight: 600; }
+                SettingRow {
+                    title: "Ouvrir au démarrage de Windows";
+                    Switch { checked <=> root.autostart; toggled => { root.settings-changed(); } }
+                }
+                SettingRow {
+                    title: "Widget sur le bureau";
+                    detail: "Mini Kanban, toujours derrière les autres fenêtres.";
+                    Switch { checked <=> root.widget-visible; toggled => { root.settings-changed(); } }
+                }
+                SettingRow {
+                    title: "Verrouiller le widget";
+                    detail: "Empêche de le déplacer ou de le redimensionner.";
+                    Switch { checked <=> root.widget-locked; toggled => { root.settings-changed(); } }
+                }
+                SettingRow {
+                    title: "Archivage automatique (jours)";
+                    detail: "Délai entre la fin d'une tâche et son passage dans les archives.";
+                    SpinBox { minimum: 0; maximum: 365; value <=> root.archive-days; edited => { root.settings-changed(); } }
+                }
+                SettingRow {
+                    title: "Délai de réponse d'un contact (jours)";
+                    detail: "Sert à calculer la date limite et la criticité des étapes « Contact ».";
+                    SpinBox { minimum: 0; maximum: 60; value <=> root.reply-days; edited => { root.settings-changed(); } }
+                }
+                SettingRow { title: "Raccourci pour afficher ou masquer la fenêtre"; Text { text: root.shortcut-text; color: Theme.muted; } }
+                SettingRow {
+                    title: "Raccourci de saisie éclair";
+                    detail: "Ajoute une tâche depuis n'importe quelle application.";
+                    Text { text: root.quick-shortcut-text; color: Theme.muted; }
+                }
+                Rectangle { height: 8px; }
+                Text { text: "Apparence du widget"; color: Theme.text; font-size: 16px; font-weight: 600; }
+                SettingRow {
+                    title: "Style";
+                    ComboBox {
+                        width: 200px;
+                        model: ["Liquid Glass", "Transparent", "Uni"];
+                        current-index <=> Look.v.style;
+                        selected => { Look.changed-by-user(); }
+                    }
+                }
+                if Look.v.style == 0: SettingRow {
+                    title: "Teinte du verre";
+                    detail: "La première suit le thème clair ou sombre de Windows.";
+                    HorizontalLayout {
+                        spacing: 8px;
+                        for t[i] in Look.tints: Rectangle {
+                            width: 26px; height: 26px; border-radius: 13px;
+                            background: t;
+                            border-width: Look.v.tint == i ? 3px : 1px;
+                            border-color: Look.v.tint == i ? Theme.accent : Theme.muted;
+                            accessible-role: button;
+                            accessible-label: "Teinte " + (i + 1);
+                            TouchArea { mouse-cursor: pointer; clicked => { Look.v.tint = i; Look.changed-by-user(); } }
+                        }
+                    }
+                }
+                if Look.v.style == 0: SettingRow {
+                    title: "Opacité du verre";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Slider {
+                            width: 200px; minimum: 0; maximum: 100; value <=> Look.v.glass-opacity;
+                            changed(x) => { Look.changed-by-user(); }
+                        }
+                        Text { width: 46px; text: round(Look.v.glass-opacity) + " %"; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                }
+                SettingRow {
+                    title: "Opacité des cartes";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Slider {
+                            width: 200px; minimum: 20; maximum: 100; value <=> Look.v.card-opacity;
+                            changed(x) => { Look.changed-by-user(); }
+                        }
+                        Text { width: 46px; text: round(Look.v.card-opacity) + " %"; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                }
+                SettingRow {
+                    title: "Arrondi des coins";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Slider {
+                            width: 200px; minimum: 0; maximum: 24; value <=> Look.v.radius;
+                            changed(x) => { Look.changed-by-user(); }
+                        }
+                        Text { width: 46px; text: round(Look.v.radius) + " px"; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                }
+                SettingRow {
+                    title: "Taille du texte";
+                    ComboBox {
+                        width: 200px;
+                        model: ["Petite", "Normale", "Grande"];
+                        current-index <=> Look.v.text-size;
+                        selected => { Look.changed-by-user(); }
+                    }
+                }
+                SettingRow {
+                    title: "Colonnes affichées";
+                    HorizontalLayout {
+                        spacing: 10px;
+                        CheckBox { text: "À faire"; checked <=> Look.v.todo; toggled => { Look.changed-by-user(); } }
+                        CheckBox { text: "En cours"; checked <=> Look.v.doing; toggled => { Look.changed-by-user(); } }
+                        CheckBox { text: "Bloqué"; checked <=> Look.v.blocked; toggled => { Look.changed-by-user(); } }
+                        CheckBox { text: "Terminé"; checked <=> Look.v.done; toggled => { Look.changed-by-user(); } }
+                    }
+                }
+                SettingRow {
+                    title: "Afficher l'en-tête";
+                    detail: "Sans en-tête, le widget ne peut plus être déplacé.";
+                    Switch { checked <=> Look.v.header; toggled => { Look.changed-by-user(); } }
+                }
+                HorizontalLayout { alignment: start; Button { text: "Apparence par défaut"; clicked => { Look.reset(); } } }
+                Rectangle { height: 8px; }
+                HorizontalLayout {
+                    alignment: space-between;
+                    padding-top: 8px;
+                    VerticalLayout { alignment: center; Button { text: "Ouvrir le dossier des données"; clicked => { root.open-data-folder(); } } }
+                    AboutSlint { width: 130px; height: 70px; }
+                }
+            }
+        }
+    }
+
+    }
+
+    if snack != "" && !editing: Rectangle {
+        y: parent.height - self.height - 18px;
+        width: min(parent.width - 40px, bar.preferred-width);
+        height: 44px;
+        border-radius: 9px;
+        background: Theme.card;
+        border-width: 1px;
+        border-color: Theme.accent;
+        bar := HorizontalLayout {
+            padding: 6px; padding-left: 14px;
+            spacing: 14px;
+            Text { text: snack; color: Theme.text; font-size: 13px; vertical-alignment: center; overflow: elide; }
+            Button { text: "Annuler"; clicked => { snack = ""; Logic.undo(); } }
+        }
+    }
+
+    if editing: Rectangle {
+        background: #00000066;
+        // Le second clic d'un double-clic sur une carte ne doit pas refermer l'éditeur qu'il vient d'ouvrir.
+        property <bool> armed;
+        Timer { interval: 500ms; running: !armed; triggered => { armed = true; } }
+        TouchArea { clicked => { if (armed) { root.editor-cancel(); } } }
+        Editor {
+            x: parent.width - self.width;
+            width: 500px;
+            height: parent.height;
+            e <=> root.editor;
+            steps <=> root.editor-steps;
+            projects: root.projects;
+            links: root.links;
+            error: root.editor-error;
+            confirm-discard: root.confirm-discard;
+            confirm-delete <=> root.confirm-delete;
+            save => { root.editor-save(); }
+            cancel => { root.editor-cancel(); }
+            discard => { root.editor-discard(); }
+            keep-editing => { root.editor-keep(); }
+            delete => { root.editor-delete(); }
+            add-step => { root.add-step(); }
+            remove-step(i) => { root.remove-step(i); }
+            open-link(l) => { root.open-link(l); }
+            notes-edited(t) => { root.notes-edited(t); }
+        }
+    }
+}
+
+export component WidgetWindow inherits Window {
+    title: "Tableau (widget)";
+    no-frame: true;
+    background: transparent;
+    default-font-family: "Segoe UI";
+    in property <bool> locked;
+    resize-border-width: locked ? 0px : 6px;
+    // La géométrie (marges, en-tête, colonnes) est reprise par src/glass.rs.
+    preferred-width: 600px;
+    preferred-height: 360px;
+    min-width: max(190px, Look.columns * 98px);
+    min-height: 120px;
+    callback open-main;
+    callback theme-changed;
+    property <bool> dark: Theme.dark;
+    changed dark => { root.theme-changed(); }
+
+    VerticalLayout {
+        padding: 8px;
+        spacing: 6px;
+        if Look.v.header: Rectangle {
+            height: 28px;
+            background: Look.v.style == 2 ? Theme.column : transparent;
+            border-radius: min(Look.radius, 14px);
+            WindowMoveArea { enabled: !locked; }
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 2px;
+                spacing: 8px;
+                Text { text: "Mes tâches"; color: Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                Text { text: Logic.summary; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                for b[i] in ["+", "↗"]: Rectangle {
+                    width: 24px;
+                    border-radius: 5px;
+                    background: ta.has-hover ? Theme.column : transparent;
+                    accessible-role: button;
+                    accessible-label: i == 0 ? "Ajouter une tâche" : "Ouvrir le tableau";
+                    Text { text: b; color: Theme.muted; font-size: 15px; }
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { if (i == 0) { Logic.create(0); } else { root.open-main(); } }
+                    }
+                }
+            }
+        }
+        Kanban { compact: true; vertical-stretch: 1; }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("../assets/tableau.png");
+    in property <string> summary;
+    tooltip: root.summary;
+    clicked => { root.open(); }
+    in property <bool> widget-visible;
+    callback open;
+    callback new-task;
+    callback toggle-widget;
+    callback quit;
+    Menu {
+        MenuItem { title: "Ouvrir le tableau"; activated => { root.open(); } }
+        MenuItem { title: "Nouvelle tâche"; activated => { root.new-task(); } }
+        MenuItem { title: root.widget-visible ? "Masquer le widget" : "Afficher le widget"; activated => { root.toggle-widget(); } }
+        MenuSeparator {}
+        MenuItem { title: "Quitter"; activated => { root.quit(); } }
+    }
+}

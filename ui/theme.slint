@@ -1,0 +1,38 @@
+import { Palette } from "std-widgets.slint";
+
+export global Theme {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+
+    out property <color> window: dark ? #1b1c1f : #f3f4f6;
+    out property <color> column: dark ? #232529 : #e8eaee;
+    out property <color> column-hover: dark ? #2c3038 : #dbe3f1;
+    out property <color> card: dark ? #2e3036 : #ffffff;
+    out property <color> card-hover: dark ? #373a41 : #fafbff;
+    out property <color> line: dark ? #3b3e45 : #d5d9e0;
+    out property <color> text: dark ? #ececf0 : #1d2026;
+    out property <color> muted: dark ? #a2a7b2 : #5b6270;
+    out property <color> accent: Palette.accent-background;
+    out property <color> danger: dark ? #ff7b7b : #c62828;
+
+    // 0 critique, 1 haute, 2 normale, 3 basse
+    public pure function priority(p: int) -> color {
+        p == 0 ? (dark ? #f2555a : #d92d32)
+            : p == 1 ? (dark ? #f59a3c : #dd7410)
+            : p == 2 ? (dark ? #5b96f7 : #2f6fe4)
+            : (dark ? #7d8490 : #9aa1ad)
+    }
+
+    // Échéances : 1 basse, 2 moyenne, 3 haute, 4 critique
+    public pure function level-bg(l: int) -> color {
+        l == 4 ? (dark ? #5a2529 : #fde1e1)
+            : l == 3 ? (dark ? #553617 : #ffe7cc)
+            : l == 2 ? (dark ? #4a431d : #fbf2c4)
+            : (dark ? #3a3d44 : #eceef2)
+    }
+    public pure function level-fg(l: int) -> color {
+        l == 4 ? (dark ? #ffb3b3 : #a01a1e)
+            : l == 3 ? (dark ? #ffc68a : #8a4300)
+            : l == 2 ? (dark ? #f0dc84 : #665200)
+            : (dark ? #c0c5cf : #4d5462)
+    }
+}

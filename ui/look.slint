@@ -1,0 +1,30 @@
+export struct LookVm {
+    // 0 verre, 1 transparent, 2 uni
+    style: int,
+    tint: int,
+    // Pourcentages
+    glass-opacity: float,
+    card-opacity: float,
+    radius: float,
+    // 0 petit, 1 normal, 2 grand
+    text-size: int,
+    header: bool,
+    todo: bool,
+    doing: bool,
+    blocked: bool,
+    done: bool,
+}
+
+// Apparence du widget. La fenêtre principale modifie la sienne, Rust la recopie dans le widget.
+export global Look {
+    in-out property <LookVm> v: {
+        style: 0, tint: 0, glass-opacity: 40, card-opacity: 82, radius: 13, text-size: 1,
+        header: true, todo: true, doing: true, blocked: true, done: true,
+    };
+    in property <[color]> tints;
+    callback changed-by-user;
+    callback reset;
+    out property <float> text-scale: v.text-size == 0 ? 0.9 : v.text-size == 1 ? 1 : 1.2;
+    out property <length> radius: v.radius * 1px;
+    out property <int> columns: (v.todo ? 1 : 0) + (v.doing ? 1 : 0) + (v.blocked ? 1 : 0) + (v.done ? 1 : 0);
+}

@@ -1,0 +1,79 @@
+// step : rang de l'étape, -1 pour l'échéance globale.
+// contact : 0 non, 1 à contacter, 2 réponse attendue, 3 à relancer.
+export struct DeadlineVm { text: string, level: int, step: int, done: bool, contact: int }
+
+export struct CardVm {
+    id: int,
+    title: string,
+    project: string,
+    priority: int,
+    status: int,
+    deadlines: [DeadlineVm],
+    more: int,
+    expanded: bool,
+    steps: string,
+    recurring: bool,
+    notes: bool,
+    done-text: string,
+}
+
+export struct StepVm { text: string, kind: int, due: string, done: bool, contacted: string }
+
+export struct AgendaVm { id: int, step: int, title: string, detail: string, tag: string, level: int, priority: int }
+
+// value : date à saisir pour une nouvelle tâche, vide pour la colonne « En retard ».
+export struct DayColVm { title: string, value: string, today: bool, entries: [AgendaVm] }
+
+export struct EditorVm {
+    id: int,
+    title: string,
+    project: string,
+    priority: int,
+    status: int,
+    notes: string,
+    due: string,
+    time: string,
+    reminder: int,
+    recurrence: int,
+}
+
+export struct DayVm { day: int, value: string, in-month: bool, today: bool }
+
+export struct HintVm { text: string, valid: bool, level: int }
+
+export struct ArchiveVm { id: int, title: string, project: string, date: string }
+
+// Une instance par fenêtre : Rust alimente les deux.
+export global Logic {
+    in property <[CardVm]> todo;
+    in property <[CardVm]> doing;
+    in property <[CardVm]> blocked;
+    in property <[CardVm]> done;
+    in property <string> summary;
+
+    pure callback drag-data(int) -> data-transfer;
+    callback drop(data-transfer, int);
+    callback move(int, int);
+    callback open(int);
+    callback create(int);
+    callback create-on(string);
+    callback toggle-step(int, int);
+    callback contact-step(int, int);
+    // Montre ou replie toutes les étapes d'une carte.
+    callback expand(int);
+
+    // Vide s'il n'y a rien à annuler.
+    in property <string> undo-label;
+    callback undo;
+    pure callback quick-hint(string) -> string;
+
+    // Aide à la saisie des dates. Le dernier argument sert à la criticité des contacts.
+    pure callback date-hint(string) -> HintVm;
+    pure callback time-valid(string) -> bool;
+    pure callback step-hint(int, string, string, string) -> HintVm;
+    pure callback month-days(int, int) -> [DayVm];
+    pure callback month-title(int, int) -> string;
+    pure callback date-in(int) -> string;
+    pure callback date-year(string) -> int;
+    pure callback date-month(string) -> int;
+}

@@ -1,0 +1,49 @@
+import { LineEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Logic } from "logic.slint";
+
+// Barre de saisie éclair, affichée par-dessus les autres applications.
+export component QuickWindow inherits Window {
+    title: "Tableau (saisie éclair)";
+    icon: @image-url("../assets/tableau.png");
+    no-frame: true;
+    always-on-top: true;
+    background: transparent;
+    default-font-family: "Segoe UI";
+    width: 600px;
+    height: 104px;
+    in-out property <string> text;
+    callback submit(string);
+    callback cancel;
+    public function focus-input() { input.focus(); }
+
+    Rectangle {
+        background: Theme.window;
+        border-radius: 12px;
+        border-width: 1.5px;
+        border-color: Theme.accent;
+        FocusScope {
+            capture-key-pressed(ev) => {
+                if (ev.text == Key.Escape) { root.cancel(); return accept; }
+                reject
+            }
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                input := LineEdit {
+                    font-size: 16px;
+                    height: 42px;
+                    placeholder-text: "Appeler Hugo demain 14h !haute #EFREI";
+                    text <=> root.text;
+                    accepted(t) => { root.submit(t); }
+                }
+                Text {
+                    text: Logic.quick-hint(root.text) != "" ? Logic.quick-hint(root.text) : "Entrée pour ajouter, Échap pour fermer";
+                    color: Logic.quick-hint(root.text) != "" ? Theme.text : Theme.muted;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,343 @@
+import { Button, CheckBox, ComboBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Logic, EditorVm, StepVm, HintVm } from "logic.slint";
+
+component Label inherits Text {
+    color: Theme.muted;
+    font-size: 12px;
+}
+
+component Pick inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.accent;
+    in property <bool> selected;
+    // Bouton réduit à un symbole.
+    in property <bool> symbol;
+    callback clicked;
+    height: 28px;
+    min-width: 28px;
+    border-radius: 6px;
+    border-width: 1px;
+    border-color: selected ? tint : Theme.line;
+    background: selected ? tint.with-alpha(0.22) : ta.has-hover ? Theme.card-hover : Theme.card;
+    accessible-role: button;
+    accessible-label: text;
+    HorizontalLayout {
+        padding-left: symbol ? 0px : 9px;
+        padding-right: self.padding-left;
+        spacing: 6px;
+        alignment: center;
+        Text { text: root.text; color: Theme.text; font-size: 12px; vertical-alignment: center; overflow: symbol ? clip : elide; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+// Champ date : saisie libre (« demain », « 25/12 », « +3 ») ou calendrier.
+component DateField inherits HorizontalLayout {
+    in-out property <string> value;
+    in property <string> placeholder: "Date";
+    callback changed-by-user;
+    property <int> year;
+    property <int> month;
+    spacing: 4px;
+    input := LineEdit {
+        horizontal-stretch: 1;
+        min-width: 90px;
+        placeholder-text: placeholder;
+        text <=> root.value;
+        edited => { root.changed-by-user(); }
+    }
+    Pick {
+        symbol: true;
+        text: "31";
+        accessible-label: "Calendrier";
+        width: 34px;
+        height: 32px;
+        clicked => {
+            root.year = Logic.date-year(root.value);
+            root.month = Logic.date-month(root.value);
+            pop.show();
+        }
+    }
+    pop := PopupWindow {
+        x: root.width - 252px;
+        y: root.height + 2px;
+        width: 252px;
+        height: 258px;
+        Rectangle {
+            background: Theme.card;
+            border-width: 1px;
+            border-color: Theme.line;
+            border-radius: 8px;
+            HorizontalLayout {
+                x: 8px; y: 8px; width: 236px; height: 28px;
+                Pick {
+                    width: 30px; symbol: true; text: "‹";
+                    clicked => {
+                        if (root.month == 1) { root.month = 12; root.year -= 1; } else { root.month -= 1; }
+                    }
+                }
+                Text {
+                    text: Logic.month-title(root.year, root.month);
+                    color: Theme.text; font-weight: 600;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                Pick {
+                    width: 30px; symbol: true; text: "›";
+                    clicked => {
+                        if (root.month == 12) { root.month = 1; root.year += 1; } else { root.month += 1; }
+                    }
+                }
+            }
+            for n[i] in ["L", "M", "M", "J", "V", "S", "D"]: Label {
+                x: 8px + i * 34px; y: 42px; width: 32px; height: 18px;
+                text: n; horizontal-alignment: center;
+            }
+            for d[i] in Logic.month-days(root.year, root.month): Rectangle {
+                x: 8px + mod(i, 7) * 34px;
+                y: 62px + floor(i / 7) * 31px;
+                width: 32px; height: 29px;
+                border-radius: 5px;
+                border-width: d.today ? 1px : 0px;
+                border-color: Theme.accent;
+                background: day.has-hover ? Theme.accent.with-alpha(0.25) : transparent;
+                Text { text: d.day; font-size: 13px; color: d.in-month ? Theme.text : Theme.muted.with-alpha(0.55); }
+                day := TouchArea {
+                    clicked => {
+                        root.value = d.value;
+                        root.changed-by-user();
+                        pop.close();
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Hint inherits Text {
+    in property <HintVm> h;
+    text: h.text;
+    font-size: 12px;
+    color: !h.valid ? Theme.danger : h.level > 0 ? Theme.level-fg(h.level) : Theme.muted;
+    wrap: word-wrap;
+}
+
+export component Editor inherits Rectangle {
+    in-out property <EditorVm> e;
+    in-out property <[StepVm]> steps;
+    in property <[string]> projects;
+    in property <[string]> links;
+    in property <string> error;
+    in property <bool> confirm-discard;
+    in-out property <bool> confirm-delete;
+    callback save;
+    callback cancel;
+    callback discard;
+    callback keep-editing;
+    callback delete;
+    callback add-step;
+    callback remove-step(int);
+    callback open-link(string);
+    callback notes-edited(string);
+
+    background: Theme.window;
+    // Absorbe les clics pour ne pas atteindre le Kanban dessous.
+    TouchArea {}
+
+    init => { title.focus(); }
+
+    FocusScope {
+        capture-key-pressed(ev) => {
+            if (ev.text == Key.Escape) { root.cancel(); return accept; }
+            if (ev.modifiers.control && (ev.text == "s" || ev.text == Key.Return)) { root.save(); return accept; }
+            reject
+        }
+        VerticalLayout {
+            padding: 18px;
+            spacing: 10px;
+            Text {
+                text: e.id == 0 ? "Nouvelle tâche" : "Modifier la tâche";
+                color: Theme.text; font-size: 18px; font-weight: 600;
+            }
+            sv := ScrollView {
+                vertical-stretch: 1;
+                mouse-drag-pan-enabled: false;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    width: sv.visible-width;
+                    padding-right: 14px;
+                    alignment: start;
+                    spacing: 6px;
+
+                    Label { text: "Titre"; }
+                    title := LineEdit {
+                        text <=> e.title;
+                        placeholder-text: "Que faut-il faire ?";
+                        accepted => { root.save(); }
+                    }
+
+                    Rectangle { height: 4px; }
+                    Label { text: "Priorité"; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        for p[i] in ["Critique", "Haute", "Normale", "Basse"]: Pick {
+                            horizontal-stretch: 1;
+                            text: p; tint: Theme.priority(i); selected: e.priority == i;
+                            clicked => { e.priority = i; }
+                        }
+                    }
+
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 1;
+                            Label { text: "Statut"; }
+                            ComboBox {
+                                model: ["À faire", "En cours", "Bloqué", "Terminé"];
+                                current-index <=> e.status;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 1;
+                            Label { text: "Projet"; }
+                            LineEdit { text <=> e.project; placeholder-text: "Aucun"; }
+                        }
+                    }
+                    if projects.length > 0: HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        for p[i] in projects: Pick {
+                            visible: i < 4; max-width: i < 4 ? 110px : 0px;
+                            text: p; selected: e.project == p;
+                            clicked => { e.project = e.project == p ? "" : p; }
+                        }
+                    }
+
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 2;
+                            Label { text: "Échéance globale"; }
+                            DateField { value <=> e.due; placeholder: "demain, 25/12, +3…"; }
+                        }
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 1;
+                            Label { text: "Heure"; }
+                            LineEdit { text <=> e.time; placeholder-text: "14h30"; min-width: 80px; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        Pick { text: "Aujourd'hui"; clicked => { e.due = Logic.date-in(0); } }
+                        Pick { text: "Demain"; clicked => { e.due = Logic.date-in(1); } }
+                        Pick { text: "+1 semaine"; clicked => { e.due = Logic.date-in(7); } }
+                        Pick { text: "Aucune"; clicked => { e.due = ""; e.time = ""; } }
+                    }
+                    if Logic.date-hint(e.due).text != "": Hint { h: Logic.date-hint(e.due); }
+                    if !Logic.time-valid(e.time): Hint { h: { text: "Heure non reconnue", valid: false }; }
+
+                    Rectangle { height: 4px; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 1;
+                            Label { text: "Rappel"; }
+                            ComboBox {
+                                model: ["Aucun", "Le moment venu", "1 heure avant", "1 jour avant", "3 jours avant"];
+                                current-index <=> e.reminder;
+                            }
+                        }
+                        VerticalLayout {
+                            spacing: 6px; horizontal-stretch: 1;
+                            Label { text: "Récurrence"; }
+                            ComboBox {
+                                model: ["Aucune", "Chaque jour", "Jours ouvrés", "Chaque semaine", "Toutes les 2 semaines", "Chaque mois"];
+                                current-index <=> e.recurrence;
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 4px; }
+                    Label { text: "Étapes et échéances intermédiaires"; }
+                    for s[i] in steps: Rectangle {
+                        background: Theme.column;
+                        border-radius: 7px;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                CheckBox { checked <=> s.done; }
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    text <=> s.text;
+                                    placeholder-text: s.kind == 1 ? "Qui contacter, à quel sujet ?" : "Étape";
+                                }
+                                Pick { symbol: true; text: "×"; width: 34px; height: 32px; accessible-label: "Supprimer l'étape"; clicked => { root.remove-step(i); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                ComboBox {
+                                    width: 140px;
+                                    model: ["Action", "Contact", "Rendez-vous"];
+                                    current-index <=> s.kind;
+                                }
+                                DateField { value <=> s.due; placeholder: "Sans date"; horizontal-stretch: 1; }
+                            }
+                            if s.kind == 1: HorizontalLayout {
+                                spacing: 6px;
+                                Label { text: "Contacté le"; width: 140px; vertical-alignment: center; }
+                                DateField { value <=> s.contacted; placeholder: "Pas encore"; horizontal-stretch: 1; }
+                                Pick { text: "Aujourd'hui"; height: 32px; clicked => { s.contacted = Logic.date-in(0); } }
+                            }
+                            if !s.done && Logic.step-hint(s.kind, s.due, e.due, s.contacted).text != "": Hint {
+                                h: Logic.step-hint(s.kind, s.due, e.due, s.contacted);
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        Button { text: "Ajouter une étape"; clicked => { root.add-step(); } }
+                    }
+
+                    Rectangle { height: 4px; }
+                    Label { text: "Notes et liens"; }
+                    TextEdit {
+                        height: 120px;
+                        text <=> e.notes;
+                        edited(t) => { root.notes-edited(t); }
+                    }
+                    for l in links: Text {
+                        text: "↗ " + l;
+                        color: Theme.accent;
+                        font-size: 12px;
+                        overflow: elide;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.open-link(l); } }
+                    }
+                }
+            }
+            if error != "": Text { text: error; color: Theme.danger; wrap: word-wrap; }
+            if confirm-discard: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Abandonner les modifications ?"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: "Continuer"; clicked => { root.keep-editing(); } }
+                Button { text: "Abandonner"; clicked => { root.discard(); } }
+            }
+            if confirm-delete && !confirm-discard: HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Supprimer cette tâche ?"; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; }
+                Button { text: "Garder"; clicked => { root.confirm-delete = false; } }
+                Button { text: "Supprimer"; clicked => { root.delete(); } }
+            }
+            if !confirm-discard && !confirm-delete: HorizontalLayout {
+                spacing: 8px;
+                if e.id != 0: Button { text: "Supprimer"; clicked => { root.confirm-delete = true; } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { text: "Annuler"; clicked => { root.cancel(); } }
+                Button { text: "Enregistrer"; primary: true; clicked => { root.save(); } }
+            }
+        }
+    }
+}
