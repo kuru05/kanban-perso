@@ -4,6 +4,20 @@
 
 Un Kanban personnel pour Windows 11 : une fenêtre, un widget sur le bureau et des rappels. Il s'ouvre tout seul au démarrage du PC.
 
+## Aperçu
+
+**Le tableau**, pour tout gérer :
+
+![Fenêtre principale : tâches réparties entre À faire, En cours, Bloqué et Terminé](assets/capture-tableau.png)
+
+**Le widget**, posé sur le bureau derrière tes fenêtres :
+
+![Widget en verre violet sur le fond d'écran, avec les quatre colonnes](assets/capture-widget.jpg)
+
+**La semaine**, avec les échéances et les retards :
+
+![Vue semaine : une colonne par jour, plus une colonne En retard](assets/capture-semaine.png)
+
 ## Installation
 
 Ouvre **PowerShell** et lance les commandes dans l'ordre.
