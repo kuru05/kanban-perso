@@ -1,13 +1,13 @@
 import { AboutSlint, Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, Slider, SpinBox, Switch } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { Logic, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm } from "logic.slint";
+import { Logic, ColumnVm, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm } from "logic.slint";
 import { Look, LookVm } from "look.slint";
 import { Kanban } from "board.slint";
 import { Editor } from "editor.slint";
 import { Week } from "week.slint";
 import { QuickWindow } from "quick.slint";
 
-export { Logic, Look, LookVm, Theme, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm, QuickWindow }
+export { Logic, Look, LookVm, Theme, ColumnVm, CardVm, StepVm, EditorVm, DeadlineVm, DayVm, HintVm, ArchiveVm, AgendaVm, DayColVm, QuickWindow }
 
 component Tab inherits Rectangle {
     in property <string> text;
@@ -117,6 +117,13 @@ export component MainWindow inherits Window {
     callback notion-connect(string);
     callback notion-disconnect;
     callback notion-sync;
+    in property <bool> second-connected;
+    in property <string> second-status;
+    // Lien, puis jeton (vide pour reprendre celui du tableau principal).
+    callback second-open(string, string);
+    callback second-remove;
+    callback second-sync;
+    in-out property <bool> second-confirm;
 
     in-out property <string> notice;
     changed editing => { if (!editing) { keys.focus(); } }
@@ -137,6 +144,13 @@ export component MainWindow inherits Window {
         spacing: 12px;
         HorizontalLayout {
             spacing: 4px;
+            if Logic.boards.length > 1: ComboBox {
+                width: 210px;
+                model: Logic.boards;
+                current-index <=> Logic.board;
+                accessible-label: "Tableau affiché";
+                selected => { Logic.show-board(self.current-index); }
+            }
             Tab { text: "Tableau"; selected: page == 0; clicked => { page = 0; } }
             Tab { text: "Semaine"; selected: page == 3; clicked => { page = 3; } }
             Tab { text: "Archives"; selected: page == 1; clicked => { page = 1; } }
@@ -167,7 +181,7 @@ export component MainWindow inherits Window {
                 spacing: 8px;
                 quick := LineEdit {
                     horizontal-stretch: 2;
-                    placeholder-text: "Ajouter : Appeler Hugo demain 14h !haute #EFREI";
+                    placeholder-text: Logic.linked ? "Ajouter : Relire la page d'accueil demain !haute" : "Ajouter : Appeler Hugo demain 14h !haute #EFREI";
                     text <=> root.typed;
                     accepted(t) => { root.quick-add(t); self.text = ""; }
                 }
@@ -303,6 +317,41 @@ export component MainWindow inherits Window {
                         spacing: 8px;
                         Button { text: "Synchroniser"; clicked => { root.notion-sync(); } }
                         Button { text: "Déconnecter"; clicked => { root.notion-disconnect(); } }
+                    }
+                }
+                if !root.second-connected: SettingRow {
+                    title: "Deuxième tableau";
+                    detail: root.second-status;
+                    VerticalLayout {
+                        spacing: 6px;
+                        link := LineEdit {
+                            width: 300px;
+                            placeholder-text: "Lien Notion";
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            other := LineEdit {
+                                horizontal-stretch: 1;
+                                input-type: password;
+                                placeholder-text: "Autre jeton (facultatif)";
+                            }
+                            Button {
+                                text: "Ajouter";
+                                enabled: link.text != "";
+                                clicked => { root.second-open(link.text, other.text); other.text = ""; }
+                            }
+                        }
+                    }
+                }
+                if root.second-connected: SettingRow {
+                    title: Logic.boards.length > 1 ? "Deuxième tableau : " + Logic.boards[1] : "Deuxième tableau";
+                    detail: root.second-confirm ? "Il disparaîtra de l'application. Rien ne sera supprimé dans Notion." : root.second-status;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if !root.second-confirm: Button { text: "Synchroniser"; clicked => { root.second-sync(); } }
+                        if !root.second-confirm: Button { text: "Retirer"; clicked => { root.second-confirm = true; } }
+                        if root.second-confirm: Button { text: "Garder"; clicked => { root.second-confirm = false; } }
+                        if root.second-confirm: Button { text: "Confirmer le retrait"; clicked => { root.second-confirm = false; root.second-remove(); } }
                     }
                 }
                 Rectangle { height: 8px; }
@@ -459,7 +508,7 @@ export component WidgetWindow inherits Window {
     // La géométrie (marges, en-tête, colonnes) est reprise par src/glass.rs.
     preferred-width: 600px;
     preferred-height: 360px;
-    min-width: max(190px, Look.columns * 98px);
+    min-width: max(190px, min(Look.columns, 4) * 98px);
     min-height: 120px;
     callback open-main;
     callback theme-changed;
@@ -478,7 +527,27 @@ export component WidgetWindow inherits Window {
                 padding-left: 10px;
                 padding-right: 2px;
                 spacing: 8px;
-                Text { text: "Mes tâches"; color: Look.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; }
+                Rectangle {
+                    max-width: 200px;
+                    border-radius: 5px;
+                    background: next.has-hover ? Theme.column : transparent;
+                    HorizontalLayout {
+                        padding-left: 4px;
+                        padding-right: 4px;
+                        Text {
+                            text: Logic.boards[Logic.board] + (Logic.boards.length > 1 ? "  ⇄" : "");
+                            color: Look.ink; font-size: 13px; font-weight: 600; vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    if Logic.boards.length > 1: TouchArea {
+                        mouse-cursor: pointer;
+                        accessible-role: button;
+                        accessible-label: "Afficher l'autre tableau";
+                        changed has-hover => { next.has-hover = self.has-hover; }
+                        clicked => { Logic.show-board(1 - Logic.board); }
+                    }
+                    property <{has-hover: bool}> next;
+                }
                 Text { text: Logic.summary; color: Look.ink-soft; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
                 for b[i] in ["+", "↗"]: Rectangle {
                     width: 24px;
@@ -507,10 +576,14 @@ export component Tray inherits SystemTrayIcon {
     callback open;
     callback new-task;
     callback toggle-widget;
+    // Nom de l'autre tableau, vide s'il n'y en a pas.
+    in property <string> other-board;
+    callback switch-board;
     callback quit;
     Menu {
         MenuItem { title: "Ouvrir le tableau"; activated => { root.open(); } }
         MenuItem { title: "Nouvelle tâche"; activated => { root.new-task(); } }
+        if root.other-board != "": MenuItem { title: "Afficher « " + root.other-board + " »"; activated => { root.switch-board(); } }
         MenuItem { title: root.widget-visible ? "Masquer le widget" : "Afficher le widget"; activated => { root.toggle-widget(); } }
         MenuSeparator {}
         MenuItem { title: "Quitter"; activated => { root.quit(); } }

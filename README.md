@@ -72,3 +72,5 @@ Dans le dossier `kanban-perso`, lance `git pull`, puis `cargo build --release`, 
 ## Tes tâches
 
 Elles sont sur ton PC, dans `%APPDATA%\Tableau`, et dans Notion si tu actives la synchro (Réglages > Notion). Pour les transférer sur un autre PC, quitte Tableau sur les deux, puis copie ce dossier.
+
+Tu peux aussi ajouter un deuxième tableau, relié à n'importe quelle base Notion qui a une colonne « Statut » : colle son lien dans Réglages > Notion > Deuxième tableau. Un seul tableau est affiché à la fois.

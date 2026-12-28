@@ -22,7 +22,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const PADDING: f32 = 8.0;
 const HEADER: f32 = 28.0;
 const GAP: f32 = 6.0;
-const COLUMNS: usize = 4;
+/// Nombre de colonnes que le widget sait afficher.
+pub const COLUMNS: usize = 10;
 
 /// Teintes proposées ; la première dépend du thème.
 pub const TINTS: [(u8, u8, u8); 7] = [

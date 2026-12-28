@@ -10,15 +10,26 @@ const KEEP_BACKUPS: usize = 14;
 
 pub struct Store {
     pub dir: PathBuf,
+    /// « tableau » ou « tableau-2 ».
+    pub name: &'static str,
 }
 
 impl Store {
     fn file(&self) -> PathBuf {
-        self.dir.join("tableau.json")
+        self.dir.join(format!("{}.json", self.name))
+    }
+
+    fn backup_dir(&self) -> PathBuf {
+        self.dir.join(self.name.replace("tableau", "sauvegardes"))
+    }
+
+    /// Oublie ce tableau. Ses sauvegardes restent.
+    pub fn remove(&self) {
+        let _ = fs::remove_file(self.file());
     }
 
     fn backups(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = fs::read_dir(self.dir.join("sauvegardes"))
+        let mut v: Vec<PathBuf> = fs::read_dir(self.backup_dir())
             .into_iter()
             .flatten()
             .flatten()
@@ -39,7 +50,7 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Board::default(), None)),
             Err(e) if matches!(e.kind(), io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof) => {
                 let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-                let aside = self.dir.join(format!("tableau-illisible-{stamp}.json"));
+                let aside = self.dir.join(format!("{}-illisible-{stamp}.json", self.name));
                 fs::rename(self.file(), &aside)?;
                 let restored = self.backups().iter().rev().find_map(|p| read(p).ok().map(|b| (b, p.clone())));
                 Ok(match restored {
@@ -57,7 +68,7 @@ impl Store {
 
     /// Écrit à côté puis renomme : une coupure de courant ne peut pas tronquer le fichier.
     pub fn save(&self, board: &Board, today: NaiveDate) -> io::Result<()> {
-        let backup = self.dir.join("sauvegardes").join(format!("{today}.json"));
+        let backup = self.backup_dir().join(format!("{today}.json"));
         if self.file().exists() && !backup.exists() {
             fs::create_dir_all(backup.parent().unwrap())?;
             fs::copy(self.file(), &backup)?;
@@ -66,7 +77,7 @@ impl Store {
                 fs::remove_file(old)?;
             }
         }
-        let tmp = self.dir.join("tableau.json.tmp");
+        let tmp = self.dir.join(format!("{}.json.tmp", self.name));
         let mut f = fs::File::create(&tmp)?;
         f.write_all(&serde_json::to_vec_pretty(board)?)?;
         f.sync_all()?;
@@ -83,7 +94,7 @@ mod tests {
     #[test]
     fn round_trip_and_recovery() {
         let dir = std::env::temp_dir().join(format!("tableau-test-{}", std::process::id()));
-        let store = Store { dir: dir.clone() };
+        let store = Store { dir: dir.clone(), name: "tableau" };
         let day = NaiveDate::from_ymd_opt(2026, 12, 27).unwrap();
         let (mut b, msg) = store.load().unwrap();
         assert!(msg.is_none() && b.tasks.is_empty());

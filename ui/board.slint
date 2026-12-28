@@ -103,10 +103,7 @@ component Card inherits Rectangle {
         Menu {
             MenuItem { title: "Ouvrir"; activated => { Logic.open(c.id); } }
             MenuSeparator {}
-            MenuItem { title: "À faire"; enabled: c.status != 0; activated => { Logic.move(c.id, 0); } }
-            MenuItem { title: "En cours"; enabled: c.status != 1; activated => { Logic.move(c.id, 1); } }
-            MenuItem { title: "Bloqué"; enabled: c.status != 2; activated => { Logic.move(c.id, 2); } }
-            MenuItem { title: "Terminé"; enabled: c.status != 3; activated => { Logic.move(c.id, 3); } }
+            for name[i] in Logic.column-names: MenuItem { title: name; enabled: c.column != i; activated => { Logic.move(c.id, i); } }
         }
         drag := DragArea {
             data: Logic.drag-data(c.id);
@@ -126,7 +123,7 @@ component Card inherits Rectangle {
         height: parent.height - 14px;
         border-radius: 2px;
         background: Theme.priority(c.priority);
-        opacity: c.status == 3 ? 0.4 : 1;
+        opacity: c.done ? 0.4 : 1;
     }
 
     VerticalLayout {
@@ -137,7 +134,7 @@ component Card inherits Rectangle {
             spacing: 6px;
             Text {
                 text: c.title;
-                color: c.status == 3 ? Theme.muted : Theme.text;
+                color: c.done ? Theme.muted : Theme.text;
                 font-size: compact ? 12px * Look.text-scale : 14px;
                 font-weight: 600;
                 wrap: word-wrap;
@@ -146,8 +143,8 @@ component Card inherits Rectangle {
             VerticalLayout {
                 alignment: start;
                 Check {
-                    checked: c.status == 3;
-                    toggled => { Logic.move(c.id, c.status == 3 ? 0 : 3); }
+                    checked: c.done;
+                    toggled => { Logic.check(c.id); }
                 }
             }
         }
@@ -212,7 +209,8 @@ component Column inherits Rectangle {
     border-width: drop.has-drag ? 1.5px : 0px;
     border-color: Theme.accent;
     horizontal-stretch: 1;
-    min-width: compact ? 90px : 190px;
+    // Dans le widget, elles se partagent la place : une base peut en avoir beaucoup.
+    min-width: compact ? 40px : 190px;
     preferred-width: compact ? 90px : 190px;
 
     drop := DropArea {
@@ -226,6 +224,8 @@ component Column inherits Rectangle {
         ContextMenuArea {
             Menu {
                 MenuItem { title: "Nouvelle tâche"; activated => { Logic.create(root.status); } }
+                // Seul moyen de changer de tableau quand l'en-tête du widget est masqué.
+                if Logic.boards.length > 1: MenuItem { title: "Afficher « " + Logic.boards[1 - Logic.board] + " »"; activated => { Logic.show-board(1 - Logic.board); } }
                 if Logic.undo-label != "": MenuItem { title: "Annuler : " + Logic.undo-label; activated => { Logic.undo(); } }
             }
             TouchArea { double-clicked => { Logic.create(root.status); } }
@@ -281,11 +281,21 @@ component Column inherits Rectangle {
     }
 }
 
-export component Kanban inherits HorizontalLayout {
+component Columns inherits HorizontalLayout {
     in property <bool> compact;
     spacing: compact ? 6px : 12px;
-    if !compact || Look.v.todo: Column { name: "À faire"; status: 0; cards: Logic.todo; compact: compact; }
-    if !compact || Look.v.doing: Column { name: "En cours"; status: 1; cards: Logic.doing; compact: compact; }
-    if !compact || Look.v.blocked: Column { name: "Bloqué"; status: 2; cards: Logic.blocked; compact: compact; }
-    if !compact || Look.v.done: Column { name: "Terminé"; status: 3; cards: Logic.done; compact: compact; }
+    for c in Logic.columns: Column { name: c.name; status: c.rank; cards: c.cards; compact: compact; }
+}
+
+export component Kanban inherits Rectangle {
+    in property <bool> compact;
+    property <length> needed: Logic.columns.length * 202px - 12px;
+    if compact: Columns { compact: true; }
+    // Une base Notion peut avoir plus de colonnes que la fenêtre n'en montre.
+    if !compact: wide := ScrollView {
+        mouse-drag-pan-enabled: false;
+        content-width: max(self.visible-width, needed);
+        content-height: self.visible-height;
+        Columns { width: max(wide.visible-width, needed); height: wide.visible-height; }
+    }
 }

@@ -3,7 +3,7 @@
 //! Chaque ligne liée garde sa dernière version commune (`base`). Un champ différent de la base
 //! d'un seul côté est recopié de l'autre ; différent des deux côtés, la version Notion gagne.
 
-use crate::model::{Board, Priority, Recurrence, Reminder, Status, Step, StepKind, Task};
+use crate::model::{Board, Linked, Priority, Recurrence, Reminder, Status, Step, StepKind, Task};
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
@@ -30,7 +30,7 @@ pub enum Prop {
 }
 
 const STATUSES: [&str; 4] = ["À faire", "En cours", "Bloqué", "Terminé"];
-const PRIORITIES: [&str; 4] = ["Critique", "Haute", "Normale", "Basse"];
+pub const PRIORITIES: [&str; 4] = ["Critique", "Haute", "Normale", "Basse"];
 const REMINDERS: [&str; 5] = ["Aucun", "Le moment venu", "1 heure avant", "1 jour avant", "3 jours avant"];
 const RECURRENCES: [&str; 6] =
     ["", "Chaque jour", "Jours ouvrés", "Chaque semaine", "Toutes les 2 semaines", "Chaque mois"];
@@ -127,7 +127,17 @@ fn fields<const N: usize>(list: [(&str, String); N]) -> Fields {
     list.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
 }
 
-fn task_fields(t: &Task) -> Fields {
+/// Dans un tableau lié, seuls les champs que la base possède sont synchronisés.
+fn task_fields(t: &Task, linked: Option<&Linked>) -> Fields {
+    let mut f = all_task_fields(t);
+    if let Some(l) = linked {
+        f.insert("Statut".into(), t.column.clone());
+        f.retain(|k, _| l.has(k));
+    }
+    f
+}
+
+fn all_task_fields(t: &Task) -> Fields {
     let due = match (t.due, t.due_time) {
         (Some(d), Some(h)) => d.and_time(h).format("%Y-%m-%dT%H:%M").to_string(),
         (d, _) => day(d),
@@ -145,7 +155,13 @@ fn task_fields(t: &Task) -> Fields {
     ])
 }
 
-fn set_task(t: &mut Task, name: &str, v: &str) {
+fn set_task(t: &mut Task, name: &str, v: &str, linked: Option<&Linked>) {
+    if let (Some(l), "Statut") = (linked, name) {
+        if let Some(c) = l.columns.iter().find(|c| c.name == v) {
+            (t.column, t.status) = (c.name.clone(), c.status);
+        }
+        return;
+    }
     match name {
         "Tâche" => t.title = v.into(),
         "Statut" => t.status = Status::from_index(index(&STATUSES, v)),
@@ -232,6 +248,7 @@ pub struct Row {
     pub page: String,
     /// Valeurs passées par `canon`. Pour une étape, « Tâche » contient la page de la tâche.
     pub fields: Fields,
+    pub labels: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -255,6 +272,9 @@ pub enum Op {
 pub fn merge(board: &mut Board, state: &mut State, remote: &Remote, now: NaiveDateTime, log: &mut Vec<String>) -> Vec<Op> {
     let mut ops = Vec::new();
     merge_tasks(board, state, remote, now, log, &mut ops);
+    if board.linked.is_some() {
+        return ops;
+    }
     board.assign_step_ids();
     merge_steps(board, state, remote, now, log, &mut ops);
     ops
@@ -312,17 +332,20 @@ fn merge_tasks(
     board: &mut Board, state: &mut State, remote: &Remote, now: NaiveDateTime, log: &mut Vec<String>, ops: &mut Vec<Op>,
 ) {
     let title = Kind::Task.title();
+    let base = board.linked.clone();
+    let base = base.as_ref();
     for row in remote.tasks.iter().filter(|r| !remote.held.contains(&r.page)) {
         let linked = state.tasks.iter().position(|l| l.page == row.page);
         if let Some(i) = linked {
             let link = &mut state.tasks[i];
             if let Some(t) = board.task(link.id) {
                 let mut t = t.clone();
-                let changes = pull(Kind::Task, link, &task_fields(&t), &row.fields, log);
-                if !changes.is_empty() {
+                let changes = pull(Kind::Task, link, &task_fields(&t, base), &row.fields, log);
+                if !changes.is_empty() || t.labels != row.labels {
                     for (k, v) in &changes {
-                        set_task(&mut t, k, v);
+                        set_task(&mut t, k, v, base);
                     }
+                    t.labels = row.labels.clone();
                     board.save(t, now);
                 }
                 continue;
@@ -340,20 +363,25 @@ fn merge_tasks(
             .find(|t| clean_line(&t.title) == *name && !state.tasks.iter().any(|l| l.id == t.id))
             .map(|t| t.id);
         let id = twin.unwrap_or_else(|| {
-            let mut t = Task::default();
+            let mut t = Task { labels: row.labels.clone(), ..Default::default() };
             for (k, v) in &row.fields {
-                set_task(&mut t, k, v);
+                set_task(&mut t, k, v, base);
             }
             board.save(t, now)
         });
-        let base = complete(row.fields.clone(), task_fields(board.task(id).unwrap()));
-        state.tasks.push(Link { id, page: row.page.clone(), base });
+        let common = complete(row.fields.clone(), task_fields(board.task(id).unwrap(), base));
+        state.tasks.push(Link { id, page: row.page.clone(), base: common });
     }
 
     state.tasks.retain(|l| {
-        let local = board.task(l.id).map(task_fields);
+        let local = board.task(l.id).map(|t| task_fields(t, base));
         if !remote.trashed.contains(&l.page) {
             if local.is_none() {
+                // Base peut-être partagée : une tâche absente sans avoir été supprimée ici
+                // (fichier perdu, sauvegarde restaurée) est relue, jamais mise à la corbeille.
+                if base.is_some_and(|b| !b.deleted.contains(&l.id)) {
+                    return false;
+                }
                 ops.push(Op::Trash { kind: Kind::Task, page: l.page.clone() });
             }
             return true;
@@ -369,8 +397,11 @@ fn merge_tasks(
         false
     });
 
+    if let Some(l) = &mut board.linked {
+        l.deleted.retain(|id| state.tasks.iter().any(|x| x.id == *id));
+    }
     for t in &board.tasks {
-        push_changes(Kind::Task, t.id, task_fields(t), &state.tasks, ops);
+        push_changes(Kind::Task, t.id, task_fields(t, base), &state.tasks, ops);
     }
 }
 
@@ -493,7 +524,7 @@ mod tests {
                         let page = page.clone().unwrap_or(format!("p{}", self.next));
                         match self.rows(*kind).iter_mut().find(|r| r.page == page) {
                             Some(r) => r.fields.extend(f),
-                            None => self.rows(*kind).push(Row { page: page.clone(), fields: f }),
+                            None => self.rows(*kind).push(Row { page: page.clone(), fields: f, labels: vec![] }),
                         }
                         page
                     }
@@ -555,6 +586,7 @@ mod tests {
         let row = |page: &str, list: &[(&str, &str)]| Row {
             page: page.into(),
             fields: list.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            labels: vec![],
         };
         f.remote.tasks.push(row("n", &[("Tâche", "")]));
         f.sync(&mut b, &mut s);
@@ -593,6 +625,70 @@ mod tests {
         f.set(Kind::Task, 1, "Notes", "vu sur le téléphone");
         f.sync(&mut b, &mut s);
         assert_eq!((b.tasks.len(), b.tasks[1].notes.as_str()), (2, "vu sur le téléphone"));
+    }
+
+    fn linked(source: &str) -> Linked {
+        let column = |name: &str, status| crate::model::Column { name: name.into(), status };
+        Linked {
+            source: source.into(),
+            columns: vec![
+                column("À décider", Status::Todo),
+                column("À faire", Status::Todo),
+                column("En revue", Status::Doing),
+                column("Terminé", Status::Done),
+            ],
+            fields: ["Tâche", "Statut", "Notes"].map(String::from).to_vec(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn linked_board_follows_its_own_columns() {
+        let (mut b, mut s, mut f) = (Board::default(), State::default(), Fake::default());
+        b.link(linked("x"));
+        let fields = [("Tâche", "A"), ("Statut", "En revue")].map(|(k, v)| (k.to_string(), v.to_string())).into();
+        f.remote.tasks.push(Row { page: "a".into(), fields, labels: vec!["Dev".into()] });
+        assert_eq!(f.sync(&mut b, &mut s).0, 0);
+        assert_eq!((b.tasks[0].column.as_str(), b.tasks[0].status, b.tasks[0].labels.len()), ("En revue", Status::Doing, 1));
+        // Champs absents de la base : ils restent ici.
+        b.tasks[0].project = "local".into();
+        assert_eq!(f.sync(&mut b, &mut s).0, 0);
+        // Cocher change la colonne, rouvrir ramène dans la dernière colonne « à faire ».
+        let id = b.tasks[0].id;
+        b.set_status(id, Status::Done, now());
+        b.tasks[0].archived = true;
+        assert_eq!(f.sync(&mut b, &mut s).0, 1);
+        assert_eq!(f.remote.tasks[0].fields["Statut"], "Terminé");
+        f.set(Kind::Task, 0, "Statut", "À décider");
+        f.sync(&mut b, &mut s);
+        assert_eq!((b.tasks[0].column.as_str(), b.tasks[0].status, b.tasks[0].archived), ("À décider", Status::Todo, false));
+        b.save(Task { title: "B".into(), ..Default::default() }, now());
+        assert_eq!(f.sync(&mut b, &mut s).0, 1);
+        assert_eq!(f.remote.tasks[1].fields["Statut"], "À faire");
+        assert_eq!(f.sync(&mut b, &mut s).0, 0);
+    }
+
+    #[test]
+    fn linked_board_only_trashes_what_was_deleted_here() {
+        let (mut b, mut s, mut f) = (Board::default(), State::default(), Fake::default());
+        b.link(linked("x"));
+        for t in ["A", "B"] {
+            b.save(Task { title: t.into(), ..Default::default() }, now());
+        }
+        f.sync(&mut b, &mut s);
+        // Fichier local perdu : tout revient, rien n'est effacé dans Notion.
+        b.tasks.clear();
+        f.sync(&mut b, &mut s);
+        f.sync(&mut b, &mut s);
+        assert_eq!((b.tasks.len(), f.remote.tasks.len()), (2, 2));
+        let id = b.tasks[0].id;
+        b.delete(id);
+        assert_eq!(f.sync(&mut b, &mut s).0, 1);
+        assert_eq!(f.sync(&mut b, &mut s).0, 0);
+        assert_eq!((b.tasks.len(), f.remote.tasks.len(), b.linked.as_ref().unwrap().deleted.len()), (1, 1, 0));
+        // Une autre base ne reçoit jamais les tâches de la précédente.
+        b.link(linked("y"));
+        assert!(b.tasks.is_empty());
     }
 
     #[test]

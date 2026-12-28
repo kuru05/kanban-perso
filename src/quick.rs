@@ -199,8 +199,7 @@ pub fn parse(text: &str, now: NaiveDateTime, projects: &[String]) -> Task {
 }
 
 /// Résumé de ce qui a été compris, vide si la saisie n'est qu'un titre.
-pub fn describe(text: &str, now: NaiveDateTime, projects: &[String]) -> String {
-    let t = parse(text, now, projects);
+pub fn describe(t: &Task, now: NaiveDateTime) -> String {
     let mut parts = Vec::new();
     if let Some(d) = t.due {
         let time = t.due_time.map(|h| h.format(" à %Hh%M").to_string()).unwrap_or_default();
@@ -289,9 +288,9 @@ mod tests {
 
     #[test]
     fn description() {
-        assert_eq!(describe("Lait", now(), &[]), "");
+        assert_eq!(describe(&p("Lait"), now()), "");
         assert_eq!(
-            describe("Lait demain 9h !!", now(), &[]),
+            describe(&p("Lait demain 9h !!"), now()),
             "Lait · demain (lun. 28 déc.) à 09h00 · priorité haute"
         );
     }

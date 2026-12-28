@@ -7,7 +7,9 @@ export struct CardVm {
     title: string,
     project: string,
     priority: int,
-    status: int,
+    // Rang de la colonne.
+    column: int,
+    done: bool,
     deadlines: [DeadlineVm],
     more: int,
     expanded: bool,
@@ -16,6 +18,8 @@ export struct CardVm {
     notes: bool,
     done-text: string,
 }
+
+export struct ColumnVm { name: string, rank: int, cards: [CardVm] }
 
 export struct StepVm { id: int, text: string, kind: int, due: string, done: bool, contacted: string }
 
@@ -45,15 +49,23 @@ export struct ArchiveVm { id: int, title: string, project: string, date: string 
 
 // Une instance par fenêtre : Rust alimente les deux.
 export global Logic {
-    in property <[CardVm]> todo;
-    in property <[CardVm]> doing;
-    in property <[CardVm]> blocked;
-    in property <[CardVm]> done;
+    in property <[ColumnVm]> columns;
+    in property <[string]> column-names;
     in property <string> summary;
+
+    // Tableaux disponibles et celui qui est affiché. Jamais deux à la fois.
+    in property <[string]> boards: ["Mes tâches"];
+    in-out property <int> board;
+    callback show-board(int);
+    // Tableau branché sur une base Notion quelconque : ni étapes, ni récurrence.
+    in property <bool> linked;
+    in property <bool> has-project: true;
 
     pure callback drag-data(int) -> data-transfer;
     callback drop(data-transfer, int);
     callback move(int, int);
+    // Termine la tâche, ou la rouvre.
+    callback check(int);
     callback open(int);
     callback create(int);
     callback create-on(string);

@@ -42,7 +42,7 @@ component Entry inherits Rectangle {
             alignment: start;
             Check {
                 toggled => {
-                    if (a.step >= 0) { Logic.toggle-step(a.id, a.step); } else { Logic.move(a.id, 3); }
+                    if (a.step >= 0) { Logic.toggle-step(a.id, a.step); } else { Logic.check(a.id); }
                 }
             }
         }

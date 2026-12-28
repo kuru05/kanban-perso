@@ -194,17 +194,17 @@ export component Editor inherits Rectangle {
                             spacing: 6px; horizontal-stretch: 1;
                             Label { text: "Statut"; }
                             ComboBox {
-                                model: ["À faire", "En cours", "Bloqué", "Terminé"];
+                                model: Logic.column-names;
                                 current-index <=> e.status;
                             }
                         }
-                        VerticalLayout {
+                        if Logic.has-project: VerticalLayout {
                             spacing: 6px; horizontal-stretch: 1;
                             Label { text: "Projet"; }
                             LineEdit { text <=> e.project; placeholder-text: "Aucun"; }
                         }
                     }
-                    if projects.length > 0: HorizontalLayout {
+                    if Logic.has-project && !Logic.linked && projects.length > 0: HorizontalLayout {
                         spacing: 6px;
                         alignment: start;
                         for p[i] in projects: Pick {
@@ -249,7 +249,7 @@ export component Editor inherits Rectangle {
                                 current-index <=> e.reminder;
                             }
                         }
-                        VerticalLayout {
+                        if !Logic.linked: VerticalLayout {
                             spacing: 6px; horizontal-stretch: 1;
                             Label { text: "Récurrence"; }
                             ComboBox {
@@ -259,8 +259,8 @@ export component Editor inherits Rectangle {
                         }
                     }
 
-                    Rectangle { height: 4px; }
-                    Label { text: "Étapes et échéances intermédiaires"; }
+                    if !Logic.linked: Rectangle { height: 4px; }
+                    if !Logic.linked: Label { text: "Étapes et échéances intermédiaires"; }
                     for s[i] in steps: Rectangle {
                         background: Theme.column;
                         border-radius: 7px;
@@ -297,7 +297,7 @@ export component Editor inherits Rectangle {
                             }
                         }
                     }
-                    HorizontalLayout {
+                    if !Logic.linked: HorizontalLayout {
                         alignment: start;
                         Button { text: "Ajouter une étape"; clicked => { root.add-step(); } }
                     }

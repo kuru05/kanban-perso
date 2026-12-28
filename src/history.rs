@@ -57,7 +57,13 @@ fn swap(
             }
         }
     }
-    to.push((label.clone(), std::mem::replace(&mut board.tasks, tasks)));
+    let old = std::mem::replace(&mut board.tasks, tasks);
+    for t in &old {
+        if board.task(t.id).is_none() {
+            board.mark_deleted(t.id);
+        }
+    }
+    to.push((label.clone(), old));
     Some(label)
 }
 

@@ -31,5 +31,6 @@ export global Look {
     out property <color> ink-soft: v.style == 2 ? Theme.muted : ink.with-alpha(0.85);
     out property <float> text-scale: v.text-size == 0 ? 0.9 : v.text-size == 1 ? 1 : 1.2;
     out property <length> radius: v.radius * 1px;
-    out property <int> columns: (v.todo ? 1 : 0) + (v.doing ? 1 : 0) + (v.blocked ? 1 : 0) + (v.done ? 1 : 0);
+    // Nombre de colonnes montrées par le widget.
+    in property <int> columns: 4;
 }

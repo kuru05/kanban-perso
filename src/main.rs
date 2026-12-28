@@ -7,6 +7,7 @@ mod model;
 mod notion;
 mod quick;
 mod rules;
+mod schema;
 mod store;
 mod sync;
 mod win;
@@ -29,10 +30,22 @@ use store::Store;
 slint::include_modules!();
 
 const MAX_DEADLINES: usize = 3;
+/// Nom du fichier du deuxième tableau.
+const SECOND: &str = "tableau-2";
+
+/// Colonnes affichées dans une fenêtre : rang dans le tableau, nom, cartes.
+type Shown = Vec<(usize, String, Vec<Row>)>;
 
 struct App {
+    /// Tableau affiché. Porte toujours les réglages à jour.
     board: RefCell<Board>,
-    store: Store,
+    /// L'autre tableau, et l'historique d'annulation qui va avec.
+    parked: RefCell<(Board, History)>,
+    /// 0 pour le tableau principal, 1 pour le deuxième.
+    active: Cell<usize>,
+    /// Tableau de la tâche ouverte dans l'éditeur.
+    editor_board: Cell<usize>,
+    stores: [Store; 2],
     /// Faux avec `TABLEAU_DATA` : une instance de test ne touche pas au registre.
     real: bool,
     main: MainWindow,
@@ -41,8 +54,8 @@ struct App {
     tray: Tray,
     /// Éditeur tel qu'ouvert, pour savoir s'il reste des modifications.
     opened: RefCell<(EditorVm, Vec<StepVm>)>,
-    shown_main: RefCell<Vec<Vec<Row>>>,
-    shown_widget: RefCell<Vec<Vec<Row>>>,
+    shown_main: RefCell<Shown>,
+    shown_widget: RefCell<Shown>,
     /// Place de la fenêtre principale avant d'être masquée.
     main_position: Cell<Option<slint::PhysicalPosition>>,
     look_timer: Timer,
@@ -53,7 +66,7 @@ struct App {
     week: Cell<i64>,
     today: Cell<NaiveDate>,
     timers: RefCell<Vec<Timer>>,
-    notion: std::sync::mpsc::Sender<notion::Cmd>,
+    notion: [std::sync::mpsc::Sender<notion::Cmd>; 2],
 }
 
 thread_local! {
@@ -90,7 +103,7 @@ struct Row {
     deadlines: Vec<DeadlineVm>,
 }
 
-fn row(t: &Task, today: NaiveDate, reply_days: i64, expanded: bool) -> Row {
+fn row(t: &Task, column: usize, today: NaiveDate, reply_days: i64, expanded: bool) -> Row {
     let mut deadlines: Vec<DeadlineVm> = rules::deadlines(t, today, reply_days)
         .into_iter()
         .map(|d| DeadlineVm {
@@ -127,9 +140,16 @@ fn row(t: &Task, today: NaiveDate, reply_days: i64, expanded: bool) -> Row {
         card: CardVm {
             id: t.id as i32,
             title: t.title.as_str().into(),
-            project: t.project.as_str().into(),
+            project: std::iter::once(&t.project)
+                .chain(&t.labels)
+                .filter(|p| !p.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" · ")
+                .into(),
             priority: t.priority as i32,
-            status: t.status as i32,
+            column: column as i32,
+            done: t.status == Status::Done,
             deadlines: ModelRc::default(),
             more: more as i32,
             expanded,
@@ -180,9 +200,122 @@ fn model<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
 
 impl App {
     fn persist(&self) {
-        if let Err(e) = self.store.save(&self.board.borrow(), today()) {
-            self.main.set_notice(format!("Enregistrement impossible : {e}").into());
+        // Les réglages vivent dans le fichier du tableau principal, même quand l'autre est affiché.
+        self.parked.borrow_mut().0.settings = self.board.borrow().settings.clone();
+        let (board, parked) = (self.board.borrow(), self.parked.borrow());
+        let boards = if self.active.get() == 0 { [&*board, &parked.0] } else { [&parked.0, &*board] };
+        for (store, board) in self.stores.iter().zip(boards) {
+            if store.name != SECOND || board.linked.is_some() {
+                if let Err(e) = store.save(board, today()) {
+                    self.main.set_notice(format!("Enregistrement impossible : {e}").into());
+                }
+            }
         }
+    }
+
+    // --- Deux tableaux, un seul affiché ---
+
+    fn swap(&self) {
+        let settings = self.board.borrow().settings.clone();
+        {
+            let mut parked = self.parked.borrow_mut();
+            std::mem::swap(&mut *self.board.borrow_mut(), &mut parked.0);
+            std::mem::swap(&mut *self.history.borrow_mut(), &mut parked.1);
+        }
+        self.board.borrow_mut().settings = settings;
+        self.active.set(1 - self.active.get());
+    }
+
+    /// Exécute `f` sur un tableau, affiché ou non, sans changer ce que voit l'utilisateur.
+    fn on_board<R>(&self, slot: usize, f: impl FnOnce() -> R) -> R {
+        let other = slot != self.active.get();
+        if other {
+            self.swap();
+        }
+        let out = f();
+        if other {
+            self.swap();
+            self.refresh();
+        }
+        out
+    }
+
+    fn show_board(&self, slot: usize) {
+        if slot == self.active.get() || slot == 1 && self.parked.borrow().0.linked.is_none() {
+            return;
+        }
+        if self.main.get_editing() {
+            if self.editor_dirty() {
+                self.show_main();
+                self.main.set_confirm_discard(true);
+                return;
+            }
+            self.main.set_editing(false);
+        }
+        self.swap();
+        self.expanded.borrow_mut().clear();
+        self.main.set_search("".into());
+        self.main.set_archive_search("".into());
+        self.main.set_filter_project(0);
+        self.main.set_filter_priority(0);
+        self.main.set_snack("".into());
+        self.board.borrow_mut().settings.show_second = slot == 1;
+        self.persist();
+        self.refresh();
+    }
+
+    /// Retire le deuxième tableau de l'application, sans rien changer dans Notion.
+    fn remove_second(&self) {
+        if self.active.get() == 1 {
+            if self.main.get_editing() {
+                self.main.set_editing(false);
+            }
+            self.show_board(0);
+        }
+        *self.parked.borrow_mut() = Default::default();
+        self.stores[1].remove();
+        self.persist();
+        self.refresh();
+    }
+
+    fn refresh_boards(&self) {
+        let (board, parked) = (self.board.borrow(), self.parked.borrow());
+        let second = board.linked.as_ref().or(parked.0.linked.as_ref());
+        let names: Vec<SharedString> = std::iter::once("Mes tâches".into())
+            .chain(second.map(|l| if l.name.is_empty() { "Tableau 2".into() } else { l.name.as_str().into() }))
+            .collect();
+        self.tray.set_other_board(names.get(1 - self.active.get()).cloned().unwrap_or_default());
+        let columns = board.columns();
+        let column_names: Vec<SharedString> = columns.iter().map(|c| c.name.as_str().into()).collect();
+        let linked = board.linked.as_ref();
+        for logic in [self.main.global::<Logic>(), self.widget.global::<Logic>()] {
+            if logic.get_boards().iter().ne(names.iter().cloned()) {
+                logic.set_boards(model(names.clone()));
+            }
+            if logic.get_column_names().iter().ne(column_names.iter().cloned()) {
+                logic.set_column_names(model(column_names.clone()));
+            }
+            logic.set_board(self.active.get() as i32);
+            logic.set_linked(linked.is_some());
+            logic.set_has_project(linked.is_none_or(|l| l.has("Projet")));
+        }
+    }
+
+    /// Colonnes montrées par le widget : celles dont le type est coché dans les réglages.
+    fn widget_columns(&self) -> Vec<bool> {
+        let board = self.board.borrow();
+        let on = |c: &model::Column| board.settings.look.columns[c.status as usize];
+        let columns = board.columns();
+        let any = columns.iter().any(on);
+        let mut left = glass::COLUMNS;
+        columns
+            .iter()
+            .map(|c| {
+                let shown = (!any || on(c)) && left > 0;
+                left -= shown as usize;
+                shown
+            })
+            .collect()
     }
 
     /// Modifie les tâches en gardant de quoi annuler. L'appelant enregistre avec `commit`.
@@ -204,7 +337,12 @@ impl App {
     /// Une action faite ailleurs (widget, notification) se voit dans un éditeur ouvert mais intact.
     fn reload_editor(&self) {
         let id = self.main.get_editor().id;
-        if self.main.get_editing() && id != 0 && !self.editor_dirty() && self.board.borrow().task(id as u64).is_some() {
+        if self.main.get_editing()
+            && self.editor_board.get() == self.active.get()
+            && id != 0
+            && !self.editor_dirty()
+            && self.board.borrow().task(id as u64).is_some()
+        {
             self.fill_editor(id, 0, "");
         }
     }
@@ -248,11 +386,34 @@ impl App {
         self.change(|b| format!("« {} » vers {name}", title_of(b, id)), true, |b| b.set_status(id, status, now()));
     }
 
+    fn move_to(&self, id: u64, column: usize) {
+        let name = self.board.borrow().columns().get(column).map(|c| c.name.clone()).unwrap_or_default();
+        self.change(|b| format!("« {} » vers {name}", title_of(b, id)), true, |b| b.move_to(id, column, now()));
+    }
+
+    fn check(&self, id: u64) {
+        let done = self.board.borrow().task(id).is_some_and(|t| t.status == Status::Done);
+        self.set_status(id, if done { Status::Todo } else { Status::Done });
+    }
+
+    /// Un tableau lié n'a pas de récurrence, et pas toujours de projet : le mot reste alors dans le titre.
+    fn parse_quick(&self, text: &str) -> Task {
+        let board = self.board.borrow();
+        let mut t = quick::parse(text, now(), &if board.linked.is_some() { vec![] } else { board.projects() });
+        if let Some(l) = &board.linked {
+            t.recurrence = Recurrence::None;
+            if !l.has("Projet") && !t.project.is_empty() {
+                t.title = format!("{} #{}", t.title, std::mem::take(&mut t.project));
+            }
+        }
+        t
+    }
+
     fn add_quick(&self, text: &str) {
         if text.trim().is_empty() {
             return;
         }
-        let task = quick::parse(text, now(), &self.board.borrow().projects());
+        let task = self.parse_quick(text);
         self.change(|_| format!("Ajout de « {} »", task.title), false, |b| {
             b.save(task.clone(), now());
         });
@@ -339,38 +500,71 @@ impl App {
     fn commit(&self) {
         self.persist();
         self.refresh();
-        self.send_notion(notion::Cmd::Changed);
+        self.send_notion(self.active.get(), notion::Cmd::Changed);
     }
 
     // --- Notion ---
 
-    fn send_notion(&self, cmd: notion::Cmd) {
-        let _ = self.notion.send(cmd);
+    fn send_notion(&self, slot: usize, cmd: notion::Cmd) {
+        let _ = self.notion[slot].send(cmd);
     }
 
-    fn show_notion(&self, connected: bool, status: &str) {
-        self.main.set_notion_connected(connected);
-        self.main.set_notion_status(status.into());
+    fn show_notion(&self, slot: usize, connected: bool, status: &str) {
+        if slot == 0 {
+            self.main.set_notion_connected(connected);
+            self.main.set_notion_status(status.into());
+        } else {
+            self.main.set_second_connected(connected);
+            self.main.set_second_status(status.into());
+        }
     }
 
     /// Fusionne ce que Notion a renvoyé. `None` si l'éditeur contient une saisie non enregistrée :
     /// l'enregistrer après coup écraserait les changements venus de Notion.
-    fn merge_notion(&self, state: &mut sync::State, remote: &sync::Remote, log: &mut Vec<String>) -> Option<Vec<sync::Op>> {
+    fn merge_notion(
+        &self,
+        linked: Option<model::Linked>,
+        state: &mut sync::State,
+        remote: &sync::Remote,
+        log: &mut Vec<String>,
+    ) -> Option<Vec<sync::Op>> {
         if self.main.get_editing() && self.editor_dirty() {
             return None;
         }
-        let before = self.board.borrow().tasks.clone();
+        let slot = linked.is_some() as usize;
+        let shown = slot == self.active.get();
+        if !shown {
+            self.swap();
+        }
+        let before = self.board.borrow().clone();
+        if let Some(l) = linked {
+            // Liens d'une autre base, ou fichier local perdu : tout est relu depuis Notion.
+            if before.linked.as_ref().is_none_or(|b| b.source != l.source) {
+                state.tasks.clear();
+            }
+            self.board.borrow_mut().link(l);
+        }
         let ops = sync::merge(&mut self.board.borrow_mut(), state, remote, now(), log);
-        if self.board.borrow().tasks != before {
+        let changed = *self.board.borrow() != before;
+        if self.board.borrow().tasks != before.tasks {
             self.history.borrow_mut().clear();
-            self.main.set_snack("".into());
+            if shown {
+                self.main.set_snack("".into());
+            }
+        }
+        if !shown {
+            self.swap();
+        }
+        if changed {
             self.persist();
             self.refresh();
             let id = self.main.get_editor().id;
-            if self.main.get_editing() && id != 0 && self.board.borrow().task(id as u64).is_none() {
+            if shown && self.main.get_editing() && id != 0 && self.board.borrow().task(id as u64).is_none() {
                 self.main.set_editing(false);
             }
-            self.reload_editor();
+            if shown {
+                self.reload_editor();
+            }
         }
         Some(ops)
     }
@@ -378,11 +572,13 @@ impl App {
     fn refresh(&self) {
         let today = today();
         self.today.set(today);
+        self.refresh_boards();
         let projects = self.board.borrow().projects();
+        let all = if self.active.get() == 0 { "Tous les projets" } else { "Toutes les étiquettes" };
 
         // Le filtre suit le projet choisi même si la liste change.
         let labels: Vec<SharedString> =
-            std::iter::once("Tous les projets".into()).chain(projects.iter().map(|p| p.into())).collect();
+            std::iter::once(all.into()).chain(projects.iter().map(|p| p.into())).collect();
         let old = self.main.get_filter_projects();
         let picked = old.row_data(self.main.get_filter_project().max(0) as usize);
         if old.iter().ne(labels.iter().cloned()) {
@@ -402,23 +598,25 @@ impl App {
         let project = (project > 0).then(|| projects.get(project as usize - 1)).flatten();
         let priority = self.main.get_filter_priority();
         let matches = |t: &Task| {
-            project.is_none_or(|p| *p == t.project)
+            project.is_none_or(|p| *p == t.project || t.labels.contains(p))
                 && (priority <= 0 || t.priority as i32 == priority - 1)
                 && (query.is_empty()
-                    || dates::fold(&format!("{} {} {}", t.title, t.project, t.notes)).contains(&query))
+                    || dates::fold(&format!("{} {} {} {}", t.title, t.project, t.notes, t.labels.join(" ")))
+                        .contains(&query))
         };
-        let columns = |widget: bool, keep: &dyn Fn(&Task) -> bool| -> Vec<Vec<Row>> {
-            Status::ALL
-                .iter()
-                .map(|s| {
-                    let mut col: Vec<&&Task> = open.iter().filter(|t| t.status == *s && keep(t)).collect();
-                    if *s == Status::Done {
-                        col.sort_by_key(|t| std::cmp::Reverse(t.completed_at));
-                    }
-                    let expanded = self.expanded.borrow();
-                    col.into_iter().map(|t| row(t, today, reply, expanded.contains(&(widget, t.id)))).collect()
-                })
-                .collect()
+        let visible = self.widget_columns();
+        let columns = |widget: bool, keep: &dyn Fn(&Task) -> bool| -> Shown {
+            let expanded = self.expanded.borrow();
+            let cells = board.columns().into_iter().enumerate().filter(|(i, _)| !widget || visible[*i]).map(|(i, c)| {
+                let mut col: Vec<&&Task> = open.iter().filter(|t| board.column_of(t) == i && keep(t)).collect();
+                if c.status == Status::Done {
+                    col.sort_by_key(|t| std::cmp::Reverse(t.completed_at));
+                }
+                let rows =
+                    col.into_iter().map(|t| row(t, i, today, reply, expanded.contains(&(widget, t.id)))).collect();
+                (i, c.name, rows)
+            });
+            cells.collect()
         };
         push(&self.shown_main, columns(false, &matches), &self.main.global::<Logic>());
         push(&self.shown_widget, columns(true, &|_| true), &self.widget.global::<Logic>());
@@ -446,6 +644,8 @@ impl App {
         self.widget.global::<Logic>().set_undo_label(undo);
         self.refresh_week();
         self.refresh_archives();
+        // Le verre du widget suit le nombre de colonnes.
+        self.apply_look();
     }
 
     fn refresh_archives(&self) {
@@ -595,8 +795,9 @@ impl App {
             header: v.header,
             columns,
         };
+        let columns_changed = self.board.borrow().settings.look.columns != look.columns;
         self.board.borrow_mut().settings.look = look;
-        self.apply_look();
+        if columns_changed { self.refresh() } else { self.apply_look() }
         // Un curseur envoie beaucoup de valeurs : une seule écriture, une fois immobile.
         self.look_timer.start(TimerMode::SingleShot, std::time::Duration::from_millis(500), || {
             on_ui(|a| a.persist())
@@ -606,6 +807,7 @@ impl App {
     fn apply_look(&self) {
         let look = self.board.borrow().settings.look.clone();
         let dark = self.widget.global::<Theme>().get_dark();
+        let visible = self.widget_columns().iter().filter(|v| **v).count();
         self.widget.global::<Look>().set_v(look_vm(&look));
         glass::configure(glass::Options {
             enabled: look.style == 0,
@@ -614,8 +816,9 @@ impl App {
             opacity: look.glass_opacity,
             radius: look.radius as f32,
             header: look.header,
-            columns: look.columns.iter().filter(|c| **c).count(),
+            columns: visible,
         });
+        self.widget.global::<Look>().set_columns(visible as i32);
         let tints = glass::TINTS.iter().enumerate().map(|(i, &(r, g, b))| match i {
             0 if !dark => slint::Color::from_rgb_u8(255, 255, 255),
             _ => slint::Color::from_rgb_u8(r, g, b),
@@ -655,6 +858,7 @@ impl App {
     }
 
     fn fill_editor(&self, id: i32, status: i32, due: &str) {
+        self.editor_board.set(self.active.get());
         let board = self.board.borrow();
         let (vm, steps) = match board.task(id as u64) {
             Some(t) => (
@@ -663,7 +867,7 @@ impl App {
                     title: t.title.as_str().into(),
                     project: t.project.as_str().into(),
                     priority: t.priority as i32,
-                    status: t.status as i32,
+                    status: board.column_of(t) as i32,
                     notes: t.notes.as_str().into(),
                     due: t.due.map(dates::input).unwrap_or_default().into(),
                     time: t.due_time.map(|h| h.format("%Hh%M").to_string()).unwrap_or_default().into(),
@@ -765,12 +969,15 @@ impl App {
                 steps.push(step);
             }
         }
-        let base = self.board.borrow().task(e.id as u64).cloned().unwrap_or_default();
+        let board = self.board.borrow();
+        let base = board.task(e.id as u64).cloned().unwrap_or_default();
+        let column = board.columns().get(e.status.max(0) as usize).cloned().unwrap_or_default();
         Ok(Task {
             title: e.title.trim().into(),
             project: e.project.trim().into(),
             priority: Priority::from_index(e.priority),
-            status: Status::from_index(e.status),
+            status: column.status,
+            column: if board.linked.is_some() { column.name } else { String::new() },
             notes: e.notes.trim_end().into(),
             due,
             due_time: time,
@@ -786,13 +993,20 @@ impl App {
     fn tick(&self) {
         let moved = self.remember_widget_rect();
         let new_day = self.today.get() != today();
-        let archived = self.board.borrow_mut().archive_old(today());
-        let alerts = rules::take_due_reminders(&mut self.board.borrow_mut(), now());
+        self.parked.borrow_mut().0.settings = self.board.borrow().settings.clone();
+        let mut archived = false;
+        let mut alerts = Vec::new();
+        let mut run = |board: &mut Board, slot: usize| {
+            archived |= board.archive_old(today());
+            alerts.extend(rules::take_due_reminders(board, now()).into_iter().map(|n| (slot, n)));
+        };
+        run(&mut self.board.borrow_mut(), self.active.get());
+        run(&mut self.parked.borrow_mut().0, 1 - self.active.get());
         if moved || archived || !alerts.is_empty() {
             self.persist();
         }
         if archived {
-            self.send_notion(notion::Cmd::Changed);
+            self.send_notion(0, notion::Cmd::Changed);
         }
         if new_day || archived {
             self.refresh();
@@ -801,7 +1015,18 @@ impl App {
     }
 
     /// Bouton d'une notification ; `code` est vide si elle a été cliquée ailleurs.
-    fn answer_alert(&self, n: &Notice, code: &str) {
+    fn answer_alert(&self, slot: usize, n: &Notice, code: &str) {
+        if !matches!(code, "hour" | "day" | "done" | "contacted") {
+            // Il faut voir la tâche : on passe sur son tableau.
+            self.show_board(slot);
+            if slot != self.active.get() {
+                return self.show_main();
+            }
+        }
+        self.on_board(slot, || self.answer(n, code));
+    }
+
+    fn answer(&self, n: &Notice, code: &str) {
         let board = self.board.borrow();
         let task = board.task(n.task).filter(|t| !t.archived);
         let step = n.step.as_ref().map(|text| task.and_then(|t| rules::find_step(t, text)));
@@ -824,15 +1049,15 @@ impl App {
         self.commit();
     }
 
-    fn send_alerts(&self, alerts: Vec<Notice>) {
+    fn send_alerts(&self, alerts: Vec<(usize, Notice)>) {
         let mut result = Ok(());
         if alerts.len() > 3 {
             // Après une absence, un seul résumé plutôt qu'une rafale.
-            let titles: Vec<&str> = alerts.iter().take(3).map(|a| a.title.as_str()).collect();
+            let titles: Vec<&str> = alerts.iter().take(3).map(|(_, a)| a.title.as_str()).collect();
             let body = format!("{}…", titles.join(", "));
             result = win::notify(&format!("{} rappels", alerts.len()), &body, &[], |_| on_ui(|a| a.show_main()));
         } else {
-            for n in alerts {
+            for (slot, n) in alerts {
                 let first: &[(&str, &str)] = match (n.contact, &n.step) {
                     (Contact::ToReach, _) => &[("Contacté", "contacted")],
                     (Contact::ToChase | Contact::Waiting, _) => &[("Réponse reçue", "done"), ("Relancé", "contacted")],
@@ -843,7 +1068,7 @@ impl App {
                 let (title, body) = (n.title.clone(), n.body.clone());
                 result = result.and(win::notify(&title, &body, &buttons, move |code| {
                     let n = n.clone();
-                    on_ui(move |a| a.answer_alert(&n, &code));
+                    on_ui(move |a| a.answer_alert(slot, &n, &code));
                 }));
             }
         }
@@ -889,23 +1114,23 @@ fn agenda_entry(d: &rules::Deadline, t: &Task, today: NaiveDate) -> AgendaVm {
     }
 }
 
-fn push(shown: &RefCell<Vec<Vec<Row>>>, columns: Vec<Vec<Row>>, logic: &Logic) {
+fn push(shown: &RefCell<Shown>, columns: Shown, logic: &Logic) {
     let mut shown = shown.borrow_mut();
-    for (i, col) in columns.iter().enumerate() {
-        if shown.get(i) == Some(col) {
-            continue;
+    let vm = |i: usize| {
+        let (rank, name, rows) = &columns[i];
+        let cards = rows.iter().map(|r| CardVm { deadlines: model(r.deadlines.clone()), ..r.card.clone() }).collect();
+        ColumnVm { name: name.as_str().into(), rank: *rank as i32, cards: model(cards) }
+    };
+    let old = logic.get_columns();
+    if old.row_count() == columns.len() && shown.len() == columns.len() {
+        // Ligne par ligne, pour garder la position de défilement des colonnes intactes.
+        for i in 0..columns.len() {
+            if shown[i] != columns[i] {
+                old.set_row_data(i, vm(i));
+            }
         }
-        let cards = model(
-            col.iter()
-                .map(|r| CardVm { deadlines: model(r.deadlines.clone()), ..r.card.clone() })
-                .collect(),
-        );
-        match i {
-            0 => logic.set_todo(cards),
-            1 => logic.set_doing(cards),
-            2 => logic.set_blocked(cards),
-            _ => logic.set_done(cards),
-        }
+    } else {
+        logic.set_columns(model((0..columns.len()).map(vm).collect()));
     }
     *shown = columns;
 }
@@ -977,8 +1202,8 @@ fn wire_logic(logic: &Logic, app: &Rc<App>, widget: bool) {
         data
     });
     let a = app.clone();
-    let shift = move |id: i32, status: i32| {
-        a.set_status(id as u64, Status::from_index(status));
+    let shift = move |id: i32, column: i32| {
+        a.move_to(id as u64, column as usize);
         // Différé : la carte déplacée est encore en train de traiter le clic.
         on_ui(|app| app.commit());
     };
@@ -989,6 +1214,19 @@ fn wire_logic(logic: &Logic, app: &Rc<App>, widget: bool) {
         }
     });
     logic.on_move(shift);
+    let a = app.clone();
+    logic.on_check(move |id| {
+        a.check(id as u64);
+        on_ui(|a| a.commit());
+    });
+    // Différé : le sélecteur est encore en train de traiter le clic.
+    logic.on_show_board(|slot| {
+        on_ui(move |a| {
+            a.show_board(slot as usize);
+            // Le sélecteur revient en arrière si le changement a été refusé.
+            a.refresh_boards();
+        })
+    });
     let a = app.clone();
     logic.on_open(move |id| a.open_editor(id, 0, ""));
     let a = app.clone();
@@ -1033,7 +1271,7 @@ fn wire(app: &Rc<App>) {
     wire_logic(&app.widget.global::<Logic>(), app, true);
     for logic in [app.main.global::<Logic>(), app.quick.global::<Logic>()] {
         let a = app.clone();
-        logic.on_quick_hint(move |s| quick::describe(&s, now(), &a.board.borrow().projects()).into());
+        logic.on_quick_hint(move |s| quick::describe(&a.parse_quick(&s), now()).into());
     }
 
     /// `on!(cible, on_x, |app, arg| ...)` : clone l'app pour chaque rappel.
@@ -1096,10 +1334,13 @@ fn wire(app: &Rc<App>) {
         on_ui(|a| a.commit());
     });
     on!(m, on_settings_changed, |a| a.settings_changed());
-    on!(m, on_notion_connect, |a, token| a.send_notion(notion::Cmd::Connect(token.into())));
-    on!(m, on_notion_disconnect, |a| a.send_notion(notion::Cmd::Disconnect));
-    on!(m, on_notion_sync, |a| a.send_notion(notion::Cmd::Now));
-    on!(m, on_open_data_folder, |a| win::open(&a.store.dir.display().to_string()));
+    on!(m, on_notion_connect, |a, token| a.send_notion(0, notion::Cmd::Connect(token.into())));
+    on!(m, on_notion_disconnect, |a| a.send_notion(0, notion::Cmd::Disconnect));
+    on!(m, on_notion_sync, |a| a.send_notion(0, notion::Cmd::Now));
+    on!(m, on_second_open, |a, link, token| a.send_notion(1, notion::Cmd::Open(link.into(), token.into())));
+    on!(m, on_second_remove, |a| a.send_notion(1, notion::Cmd::Disconnect));
+    on!(m, on_second_sync, |a| a.send_notion(1, notion::Cmd::Now));
+    on!(m, on_open_data_folder, |a| win::open(&a.stores[0].dir.display().to_string()));
     let a = app.clone();
     m.window().on_close_requested(move || {
         a.main_position.set(Some(a.main.window().position()));
@@ -1113,7 +1354,7 @@ fn wire(app: &Rc<App>) {
     on!(look, on_reset, |a| {
         a.board.borrow_mut().settings.look = Default::default();
         a.load_settings();
-        a.apply_look();
+        a.refresh();
         a.persist();
     });
     app.widget.window().on_close_requested(|| slint::CloseRequestResponse::KeepWindowShown);
@@ -1124,6 +1365,7 @@ fn wire(app: &Rc<App>) {
         a.main.set_widget_visible(!a.main.get_widget_visible());
         a.settings_changed();
     });
+    on!(app.tray, on_switch_board, |a| a.show_board(1 - a.active.get()));
     on!(app.tray, on_quit, |a| a.quit());
 }
 
@@ -1138,18 +1380,26 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let store = Store { dir };
-    let (mut board, notice) =
-        store.load().map_err(|e| format!("Impossible de lire {} : {e}", store.dir.display()))?;
+    let stores = [Store { dir: dir.clone(), name: "tableau" }, Store { dir: dir.clone(), name: SECOND }];
+    let load = |s: &Store| s.load().map_err(|e| format!("Impossible de lire {} : {e}", s.dir.display()));
+    let (mut board, notice) = load(&stores[0])?;
+    let (mut second, second_notice) = load(&stores[1])?;
+    let notice = notice.or(second_notice);
     board.archive_old(today());
     board.assign_step_ids();
+    second.settings = board.settings.clone();
+    second.archive_old(today());
 
     let err = |e: slint::PlatformError| e.to_string();
     let (notion, commands) = std::sync::mpsc::channel();
+    let (notion_second, commands_second) = std::sync::mpsc::channel();
     let app = Rc::new(App {
-        notion,
+        notion: [notion, notion_second],
         board: RefCell::new(board),
-        store,
+        parked: RefCell::new((second, History::default())),
+        active: Cell::new(0),
+        editor_board: Cell::new(0),
+        stores,
         real,
         main: MainWindow::new().map_err(err)?,
         widget: WidgetWindow::new().map_err(err)?,
@@ -1169,7 +1419,7 @@ fn run() -> Result<(), String> {
     APP.with(|a| *a.borrow_mut() = Some(app.clone()));
 
     if real {
-        let icon = app.store.dir.join("tableau.png");
+        let icon = dir.join("tableau.png");
         let _ = std::fs::write(&icon, include_bytes!("../assets/tableau.png"));
         win::register_notifications(&icon);
         // Réécrit à chaque lancement : le chemin suit l'exécutable s'il est déplacé.
@@ -1196,6 +1446,9 @@ fn run() -> Result<(), String> {
         }
     }));
 
+    if app.board.borrow().settings.show_second && app.parked.borrow().0.linked.is_some() {
+        app.swap();
+    }
     app.main.set_filter_projects(model(vec!["Tous les projets".into()]));
     app.main.set_notice(notice.unwrap_or_default().into());
     app.load_settings();
@@ -1205,7 +1458,8 @@ fn run() -> Result<(), String> {
     app.apply_widget();
     app.show_main();
     win::watch_desktop();
-    notion::start(app.store.dir.clone(), real, commands);
+    notion::start(0, dir.clone(), real, commands);
+    notion::start(1, dir, real, commands_second);
 
     let timer = Timer::default();
     timer.start(TimerMode::Repeated, std::time::Duration::from_secs(20), || on_ui(|a| a.tick()));

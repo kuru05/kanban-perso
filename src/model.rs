@@ -67,6 +67,41 @@ pub struct Step {
     pub contacted: Option<NaiveDate>,
 }
 
+/// Colonne d'un tableau branché sur une base Notion quelconque.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Column {
+    pub name: String,
+    /// Ce que cette colonne signifie pour l'application (terminé, en cours…).
+    pub status: Status,
+}
+
+/// Base Notion dont ce tableau est le reflet. Absente pour le tableau principal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Linked {
+    pub name: String,
+    pub source: String,
+    pub columns: Vec<Column>,
+    /// Champs que la base sait enregistrer, sous leur nom dans Tableau.
+    pub fields: Vec<String>,
+    /// Tâches supprimées ici : les seules qu'on a le droit de mettre à la corbeille dans Notion.
+    pub deleted: Vec<u64>,
+}
+
+impl Linked {
+    pub fn has(&self, field: &str) -> bool {
+        self.fields.iter().any(|f| f == field)
+    }
+
+    /// Colonne où ranger une tâche dont on ne connaît que l'état.
+    fn default_column(&self, status: Status) -> Option<&Column> {
+        let mut same = self.columns.iter().filter(|c| c.status == status);
+        // « À décider » puis « À faire » : la plus proche du travail en cours.
+        let found = if status == Status::Todo { same.next_back() } else { same.next() };
+        found.or(self.columns.first())
+    }
+}
+
 /// Rappel repoussé depuis une notification.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snooze {
@@ -136,6 +171,12 @@ pub struct Task {
     /// Rappels déjà envoyés (voir `rules::reminders`).
     pub notified: Vec<String>,
     pub snoozes: Vec<Snooze>,
+    /// Nom de la colonne, seulement dans un tableau lié à une base Notion.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub column: String,
+    /// Autres valeurs de la base Notion, en lecture seule.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
 }
 
 /// Apparence du widget. Opacités en pourcentage, arrondi en pixels logiques.
@@ -180,6 +221,8 @@ pub struct Settings {
     pub look: Look,
     pub archive_days: i64,
     pub reply_days: i64,
+    /// Le deuxième tableau est celui qui est affiché.
+    pub show_second: bool,
 }
 
 impl Default for Settings {
@@ -192,6 +235,7 @@ impl Default for Settings {
             look: Look::default(),
             archive_days: 7,
             reply_days: 3,
+            show_second: false,
         }
     }
 }
@@ -203,9 +247,70 @@ pub struct Board {
     pub next_step: u64,
     pub settings: Settings,
     pub tasks: Vec<Task>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked: Option<Linked>,
 }
 
 impl Board {
+    pub fn columns(&self) -> Vec<Column> {
+        match &self.linked {
+            Some(l) => l.columns.clone(),
+            None => ["À faire", "En cours", "Bloqué", "Terminé"]
+                .iter()
+                .zip(Status::ALL)
+                .map(|(n, status)| Column { name: n.to_string(), status })
+                .collect(),
+        }
+    }
+
+    pub fn column_of(&self, t: &Task) -> usize {
+        match &self.linked {
+            Some(l) => l.columns.iter().position(|c| c.name == t.column).unwrap_or(0),
+            None => t.status as usize,
+        }
+    }
+
+    pub fn move_to(&mut self, id: u64, column: usize, now: NaiveDateTime) {
+        let Some(c) = self.columns().get(column).cloned() else { return };
+        if self.linked.is_some()
+            && let Some(t) = self.tasks.iter_mut().find(|t| t.id == id)
+        {
+            t.column = c.name;
+        }
+        self.set_status(id, c.status, now);
+    }
+
+    /// Dans un tableau lié, la colonne et l'état d'une tâche vont toujours ensemble.
+    fn fix_column(&mut self, i: usize) {
+        let Some(l) = &self.linked else { return };
+        let t = &mut self.tasks[i];
+        if l.columns.iter().any(|c| c.name == t.column && c.status == t.status) {
+            return;
+        }
+        if let Some(c) = l.default_column(t.status) {
+            t.column = c.name.clone();
+            t.status = c.status;
+        }
+    }
+
+    /// Prend acte de la structure de la base. Une autre base repart d'un tableau vide.
+    pub fn link(&mut self, new: Linked) {
+        let same = self.linked.as_ref().is_some_and(|l| l.source == new.source);
+        if !same {
+            self.tasks.clear();
+        }
+        let deleted = self.linked.take().filter(|_| same).map(|l| l.deleted).unwrap_or_default();
+        for t in &mut self.tasks {
+            if let Some(c) = new.columns.iter().find(|c| c.name == t.column) {
+                t.status = c.status;
+            }
+        }
+        self.linked = Some(Linked { deleted, ..new });
+        for i in 0..self.tasks.len() {
+            self.fix_column(i);
+        }
+    }
+
     pub fn task(&self, id: u64) -> Option<&Task> {
         self.tasks.iter().find(|t| t.id == id)
     }
@@ -258,10 +363,16 @@ impl Board {
     pub fn set_status(&mut self, id: u64, status: Status, now: NaiveDateTime) {
         let Some(i) = self.tasks.iter().position(|t| t.id == id) else { return };
         let old = self.tasks[i].status;
+        self.tasks[i].status = status;
+        self.fix_column(i);
+        let status = self.tasks[i].status;
         if old == status {
             return;
         }
-        self.tasks[i].status = status;
+        if self.linked.is_some() {
+            // Les archives d'une base liée n'existent que sur ce PC : une tâche rouverte en sort.
+            self.tasks[i].archived = false;
+        }
         if status == Status::Done {
             self.tasks[i].completed_at = Some(now);
             if let Some(mut next) = crate::rules::next_occurrence(&self.tasks[i], now) {
@@ -328,6 +439,13 @@ impl Board {
 
     pub fn delete(&mut self, id: u64) {
         self.tasks.retain(|t| t.id != id);
+        self.mark_deleted(id);
+    }
+
+    pub fn mark_deleted(&mut self, id: u64) {
+        if let Some(l) = &mut self.linked {
+            l.deleted.push(id);
+        }
     }
 
     pub fn restore(&mut self, id: u64, now: NaiveDateTime) {
@@ -358,6 +476,7 @@ impl Board {
             .iter()
             .filter(|t| !t.archived && !t.project.is_empty())
             .map(|t| t.project.clone())
+            .chain(self.tasks.iter().filter(|t| !t.archived).flat_map(|t| t.labels.iter().cloned()))
             .collect();
         out.sort_by_key(|p| p.to_lowercase());
         out.dedup();

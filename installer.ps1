@@ -9,7 +9,10 @@ Get-Process tableau -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $
     Wait-Process -Id $_.Id -Timeout 10 -ErrorAction SilentlyContinue
 }
 New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item $Exe $target -Force
+# Windows (ou l'antivirus) peut garder l'ancien fichier ouvert un instant après l'arrêt.
+for ($try = 1; ; $try++) {
+    try { Copy-Item $Exe $target -Force; break } catch { if ($try -ge 20) { throw }; Start-Sleep -Milliseconds 500 }
+}
 $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Programs')) 'Tableau.lnk'))
 $link.TargetPath = $target
 $link.WorkingDirectory = $dir
