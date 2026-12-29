@@ -241,6 +241,15 @@ pub fn refresh_glass() {
     }
 }
 
+pub fn is_minimized(h: HWND) -> bool {
+    unsafe { IsIconic(h) != 0 }
+}
+
+pub fn dark_title_bar(h: HWND, dark: bool) {
+    let on = dark as i32;
+    unsafe { DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE as u32, (&raw const on).cast(), 4) };
+}
+
 /// Retire ce qui trahit une fenêtre : ombre, contour, coins arrondis.
 pub fn remove_frame(h: HWND) {
     unsafe {

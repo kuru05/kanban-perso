@@ -214,6 +214,8 @@ impl Default for Look {
 #[serde(default)]
 pub struct Settings {
     pub autostart: bool,
+    /// 0 comme Windows, 1 clair, 2 sombre.
+    pub theme: i32,
     pub widget_visible: bool,
     pub widget_locked: bool,
     /// x, y, largeur, hauteur en pixels physiques.
@@ -229,6 +231,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             autostart: true,
+            theme: 0,
             widget_visible: true,
             widget_locked: false,
             widget_rect: None,

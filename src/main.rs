@@ -682,6 +682,7 @@ impl App {
                     m.window().set_position(p);
                 }
             }
+            win::dark_title_bar(h, m.global::<Theme>().get_dark());
             win::bring_to_front(h);
         });
     }
@@ -734,7 +735,7 @@ impl App {
         let _ = self.widget.show();
         self.with_hwnd(self.widget.as_weak(), move |w, h| {
             let win = w.window();
-            match s.widget_rect.filter(|r| win::on_screen(*r)) {
+            match s.widget_rect.filter(|r| win::on_screen(*r) && r[2] >= 170 && r[3] >= 100) {
                 Some([x, y, width, height]) => {
                     win.set_position(slint::PhysicalPosition::new(x, y));
                     win.set_size(slint::PhysicalSize::new(width as u32, height as u32));
@@ -753,7 +754,8 @@ impl App {
     /// Mémorise la place du widget. Renvoie vrai si elle a changé.
     fn remember_widget_rect(&self) -> bool {
         let w = self.widget.window();
-        if !w.is_visible() || win::hwnd(w).is_none() {
+        // Réduit par un autre programme, il aurait une taille minuscule.
+        if !w.is_visible() || win::hwnd(w).is_none_or(win::is_minimized) {
             return false;
         }
         let (p, s) = (w.position(), w.size());
@@ -769,11 +771,27 @@ impl App {
     fn load_settings(&self) {
         let s = &self.board.borrow().settings;
         self.main.set_autostart(s.autostart);
+        self.main.set_theme_mode(s.theme);
         self.main.set_widget_visible(s.widget_visible);
         self.main.set_widget_locked(s.widget_locked);
         self.main.set_archive_days(s.archive_days as i32);
         self.main.set_reply_days(s.reply_days as i32);
         self.main.global::<Look>().set_v(look_vm(&s.look));
+        self.apply_theme(s.theme);
+    }
+
+    fn apply_theme(&self, mode: i32) {
+        self.main.global::<Theme>().invoke_set_mode(mode);
+        self.widget.global::<Theme>().invoke_set_mode(mode);
+        self.quick.global::<Theme>().invoke_set_mode(mode);
+        self.apply_title_bar();
+    }
+
+    /// Accorde la barre de titre, dessinée par Windows, au thème de l'application.
+    fn apply_title_bar(&self) {
+        if let Some(h) = win::hwnd(self.main.window()) {
+            win::dark_title_bar(h, self.main.global::<Theme>().get_dark());
+        }
     }
 
     fn look_changed(&self) {
@@ -831,6 +849,7 @@ impl App {
         let autostart = self.main.get_autostart();
         let autostart_changed = {
             let s = &mut self.board.borrow_mut().settings;
+            s.theme = self.main.get_theme_mode().clamp(0, 2);
             s.widget_visible = self.main.get_widget_visible();
             s.widget_locked = self.main.get_widget_locked();
             s.archive_days = self.main.get_archive_days() as i64;
@@ -840,6 +859,7 @@ impl App {
         if autostart_changed && self.real && !win::set_autostart(autostart) {
             self.main.set_notice("Impossible de modifier le démarrage automatique.".into());
         }
+        self.apply_theme(self.main.get_theme_mode());
         self.apply_widget();
         self.commit();
     }
@@ -991,6 +1011,8 @@ impl App {
     // --- Tâches de fond ---
 
     fn tick(&self) {
+        // Windows remet sa propre couleur quand son thème change.
+        self.apply_title_bar();
         let moved = self.remember_widget_rect();
         let new_day = self.today.get() != today();
         self.parked.borrow_mut().0.settings = self.board.borrow().settings.clone();

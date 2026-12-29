@@ -1,7 +1,14 @@
 import { Palette } from "std-widgets.slint";
 
 export global Theme {
-    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    // Déduit du texte, car le thème de Windows n'est pas lisible quand color-scheme vaut « unknown ».
+    property <color> foreground: Palette.foreground;
+    out property <bool> dark: foreground == #ffffff;
+
+    // 0 comme Windows, 1 clair, 2 sombre. À appeler pour chaque fenêtre, qui a sa propre palette.
+    public function set-mode(mode: int) {
+        Palette.color-scheme = mode == 1 ? ColorScheme.light : mode == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    }
 
     out property <color> window: dark ? #1b1c1f : #f3f4f6;
     out property <color> column: dark ? #232529 : #e8eaee;

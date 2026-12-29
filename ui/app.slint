@@ -103,6 +103,8 @@ export component MainWindow inherits Window {
     callback delete-archived(int);
 
     in-out property <bool> autostart;
+    // 0 comme Windows, 1 clair, 2 sombre
+    in-out property <int> theme-mode;
     in-out property <bool> widget-visible;
     in-out property <bool> widget-locked;
     in-out property <int> archive-days;
@@ -269,6 +271,16 @@ export component MainWindow inherits Window {
                     Switch { checked <=> root.autostart; toggled => { root.settings-changed(); } }
                 }
                 SettingRow {
+                    title: "Thème";
+                    detail: "S'applique à la fenêtre, au widget et à la saisie éclair.";
+                    ComboBox {
+                        width: 200px;
+                        model: ["Comme Windows", "Clair", "Sombre"];
+                        current-index <=> root.theme-mode;
+                        selected => { root.settings-changed(); }
+                    }
+                }
+                SettingRow {
                     title: "Widget sur le bureau";
                     detail: "Mini Kanban, toujours derrière les autres fenêtres.";
                     Switch { checked <=> root.widget-visible; toggled => { root.settings-changed(); } }
@@ -367,7 +379,7 @@ export component MainWindow inherits Window {
                 }
                 if Look.v.style == 0: SettingRow {
                     title: "Teinte du verre";
-                    detail: "La première suit le thème clair ou sombre de Windows.";
+                    detail: "La première suit le thème clair ou sombre.";
                     HorizontalLayout {
                         spacing: 8px;
                         for t[i] in Look.tints: Rectangle {
