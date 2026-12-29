@@ -9,7 +9,7 @@ jobs:
   installateur:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Vérifier que le tag correspond à Cargo.toml
         shell: bash
         run: tr -d '\r' < Cargo.toml | grep -qx "version = \"${GITHUB_REF_NAME#v}\""
@@ -26,4 +26,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release create "$GITHUB_REF_NAME" installateur/sortie/Tableau-Installation.exe --title "Tableau ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" installateur/sortie/Tableau-Installation.exe --title "Tableau ${GITHUB_REF_NAME#v}" --notes-file installateur/notes.md

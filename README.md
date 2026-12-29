@@ -72,4 +72,4 @@ cd kanban-perso
 powershell -ExecutionPolicy Bypass -File .\installateur\creer.ps1
 ```
 
-L'assistant est créé dans `installateur\sortie`. Pour publier une version : change `version` dans `Cargo.toml`, puis envoie un tag du même numéro, par exemple `v1.0.1`. GitHub crée l'assistant et le met en ligne.
+L'assistant est créé dans `installateur\sortie`. Pour publier une version : change `version` dans `Cargo.toml` et le texte de `installateur\notes.md`, puis envoie un tag du même numéro, par exemple `v1.0.1`. GitHub crée l'assistant et le met en ligne.

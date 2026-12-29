@@ -1,0 +1,22 @@
+# Met à jour la description de la version en ligne quand installateur/notes.md change.
+name: Notes de version
+on:
+  push:
+    branches: [main]
+    paths: [installateur/notes.md]
+permissions:
+  contents: write
+jobs:
+  notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(tr -d '\r' < Cargo.toml | sed -n 's/^version = "\(.*\)"$/\1/p' | head -1)"
+          if gh release view "$tag" > /dev/null; then
+            gh release edit "$tag" --notes-file installateur/notes.md
+          else
+            echo "$tag n'est pas encore publiée : ses notes seront ajoutées à la publication."
+          fi
