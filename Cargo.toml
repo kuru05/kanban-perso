@@ -1,6 +1,6 @@
 [package]
 name = "tableau"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "Dashboard Kanban personnel : fenêtre, zone de notification et widget de bureau"
 

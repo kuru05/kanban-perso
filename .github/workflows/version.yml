@@ -1,0 +1,29 @@
+# Crée l'assistant d'installation et le publie quand un tag de version (v1.2.3) est envoyé.
+name: Version
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  installateur:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérifier que le tag correspond à Cargo.toml
+        shell: bash
+        run: tr -d '\r' < Cargo.toml | grep -qx "version = \"${GITHUB_REF_NAME#v}\""
+      - name: Tests
+        run: cargo test --locked
+      - name: Inno Setup
+        run: |
+          curl.exe -fsSL -o inno.exe https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          if ((Get-FileHash inno.exe).Hash -ne '9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732') { throw 'Empreinte inattendue' }
+          Start-Process .\inno.exe '/VERYSILENT', '/CURRENTUSER', '/NORESTART' -Wait
+      - name: Assistant d'installation
+        run: .\installateur\creer.ps1
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release create "$GITHUB_REF_NAME" installateur/sortie/Tableau-Installation.exe --title "Tableau ${GITHUB_REF_NAME#v}" --generate-notes
